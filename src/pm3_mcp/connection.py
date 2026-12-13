@@ -13,6 +13,7 @@ from __future__ import annotations
 import glob
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -45,6 +46,21 @@ def _find_pm3() -> str | None:
     return None
 
 
+def _client_argv(client: str, port: str, command: str) -> list[str]:
+    """pm3 invocation. --incognito skips the operator's preferences, history
+    and session logs, so saved files cannot be routed to the save paths in
+    ~/.proxmark3/preferences.json."""
+    return [client, "-p", port, "-c", command, "--incognito"]
+
+
+def _client_env(home: Path | str | None) -> dict[str, str] | None:
+    """Environment with HOME pointed at home. Without a prefs file the client
+    saves keys, dumps and traces to $HOME; this pins them to the engagement."""
+    if home is None:
+        return None
+    return {**os.environ, "HOME": str(home)}
+
+
 def _run_raw(
     client: str,
     port: str,
@@ -59,13 +75,14 @@ def _run_raw(
     to its cwd unless an absolute -f path is supplied. Pass the
     artifacts/ directory here when running a file-producing command.
     """
-    cmd = [client, "-p", port, "-c", command]
+    cmd = _client_argv(client, port, command)
     try:
         proc = subprocess.run(
             cmd,
             capture_output=True,
             timeout=timeout,
             cwd=str(cwd) if cwd is not None else None,
+            env=_client_env(cwd),
         )
         # PM3 output can contain non-UTF8 bytes in the ascii column of hex dumps.
         # Decode with replace to avoid crashing on those.
@@ -266,10 +283,12 @@ class ConnectionManager:
 
         Raises KeyError if session_id not found.
         Returns dict with success, output, returncode (or error on timeout).
-        cwd controls the pm3 process working directory; pass the session's
-        artifacts/ path for commands that produce files.
+        cwd (and HOME) default to the session's artifacts/ directory, so files
+        the client saves without an explicit path stay in the engagement.
         """
         session = self._sessions[session_id]
+        if cwd is None:
+            cwd = session["engagement_path"] / "artifacts"
         result = _run_raw(session["client"], session["port"], command, timeout=timeout, cwd=cwd)
         self._log_command(session_id, command, result)
         self._raise_on_mismatch(session, result)
@@ -321,10 +340,16 @@ class ConnectionManager:
 
         # Flush stale trace data before starting the sniff
         stale_path = str(artifacts / "trace-stale.pm3")
-        _run_raw(pm3_bin, port, f"trace save -f {stale_path}", timeout=10)
+        _run_raw(pm3_bin, port, f"trace save -f {stale_path}", timeout=10, cwd=artifacts)
 
-        cmd = [pm3_bin, "-p", port, "-c", command]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cmd = _client_argv(pm3_bin, port, command)
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=str(artifacts),
+            env=_client_env(artifacts),
+        )
 
         max_seconds = timeout if timeout is not None else self.SNIFF_MAX_SECONDS
         deadline = time.monotonic() + max_seconds

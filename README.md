@@ -66,7 +66,7 @@ Without the file, the `pm3` found on PATH is used for every device. Each attache
 
 ### Proxmark5 status
 
-PM5 support is experimental. The device is identified by the `[ Proxmark5 ]` banner in `hw version`. All tools run on it unchanged, and every result from a PM5 session carries `"experimental": true`. `sniff_*`, `nested` and `autopwn` additionally carry a `pm5_note`: upstream Iceman fixes for PM5 sniff sample handling (#3917) and weak-PRNG nested recovery (#3709) are in progress, so failures there may be firmware artifacts. PM5-specific features (Flipper link, BLE/WiFi module, power management) are not exposed. Tested against PM5 firmware `v4.21611-1911-g23ce7229a`.
+PM5 support is experimental. The device is identified by the `[ Proxmark5 ]` banner in `hw version`. All tools run on it unchanged, and every result from a PM5 session carries `"experimental": true`. `sniff_*`, `nested` and `autopwn` additionally carry a `pm5_note`: upstream Iceman fixes for PM5 sniff sample handling (#3917) and weak-PRNG nested recovery (#3709) are in progress, so failures there may be firmware artifacts. PM5-specific features (Flipper link, BLE/WiFi module, power management) are not exposed. Tested against PM5 firmware `v4.21611-1911-g23ce7229a` (detect, info, key check, autopwn and dump match a PM3 byte for byte on a MIFARE Classic 1K). Sniff on PM5 is not bench-tested.
 
 ## Tools
 
@@ -138,6 +138,7 @@ The `connect` tool accepts an optional `engagement_path` parameter. When provide
 - **~1s overhead per command:** each call connects/disconnects at USB level. Acceptable for identification workflows.
 - **Output parsing fragility:** PM3 output format changes between iceman releases. Parsers may need updates on firmware upgrade.
 - **Exclusive device access:** only one client can use a Proxmark at a time.
+- **Client runs incognito:** every pm3 call passes `--incognito` with `HOME` set to the session's `artifacts/` directory. The operator's `~/.proxmark3/preferences.json` (including its save paths), history and session logs are not used, so keys, dumps and traces always land in the engagement folder.
 - **Client/firmware coupling:** reflashing a device while the server runs invalidates its cached client. The next command fails with a mismatch error; reconnect to re-probe.
 - **Tag must be on the antenna:** RFID/NFC requires physical proximity (~5cm HF, ~10cm LF).
 

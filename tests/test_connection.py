@@ -157,7 +157,7 @@ class TestRunCommand:
         # Verify the second call used correct args
         call_args = mock_run.call_args_list[1]
         cmd = call_args[0][0]
-        assert cmd == ["/usr/bin/pm3", "-p", "/dev/ttyACM0", "-c", "hf search"]
+        assert cmd == ["/usr/bin/pm3", "-p", "/dev/ttyACM0", "-c", "hf search", "--incognito"]
 
     @patch("pm3_mcp.connection.subprocess.run")
     @patch("pm3_mcp.connection.shutil.which", return_value="/usr/bin/pm3")
@@ -267,7 +267,7 @@ class TestRunSniff:
 
         mock_popen.assert_called_once()
         cmd = mock_popen.call_args[0][0]
-        assert cmd == ["/usr/bin/pm3", "-p", "/dev/ttyACM0", "-c", "hf 14a sniff"]
+        assert cmd == ["/usr/bin/pm3", "-p", "/dev/ttyACM0", "-c", "hf 14a sniff", "--incognito"]
 
     @patch("pm3_mcp.connection.shutil.which", return_value="/usr/bin/pm3")
     def test_run_sniff_nonexistent_session(self, _which, engagements_dir):
@@ -548,3 +548,43 @@ class TestConnectResolution:
         cfg = json.loads((Path(mgr.get(sid)["engagement_path"]) / "config.json").read_text())
         assert (cfg["model"], cfg["serial"]) == ("pm5", "SER5")
         assert cfg["firmware"]["os"].startswith("Iceman/master/v4.21611-1911-g23ce7229a")
+
+
+# ---------------------------------------------------------------------------
+# TestClientFileIsolation: client output must land in the engagement folder,
+# never in the operator's save paths from ~/.proxmark3/preferences.json.
+# ---------------------------------------------------------------------------
+
+class TestClientFileIsolation:
+    def test_session_command_writes_into_artifacts(self, bench, engagements_dir):
+        mgr = ConnectionManager(engagements_dir)
+        sid = mgr.connect("t", model="pm5")
+        bench["responses"][(bench["pm5"], "/dev/ttyACM0")] = _make_completed_process(stdout="ok")
+        mgr.run_command(sid, "hf mf autopwn")
+        argv, kwargs = bench["run"].call_args[0][0], bench["run"].call_args[1]
+        artifacts = str(mgr.get_artifacts_path(sid))
+        assert "--incognito" in argv
+        assert kwargs["cwd"] == artifacts
+        assert kwargs["env"]["HOME"] == artifacts
+
+    def test_probe_does_not_load_user_prefs(self, bench, engagements_dir):
+        ConnectionManager(engagements_dir).probe("/dev/ttyACM0", "SER5")
+        assert all("--incognito" in c[0][0] for c in bench["run"].call_args_list)
+
+    @patch("pm3_mcp.connection.subprocess.Popen")
+    def test_sniff_writes_into_artifacts(self, mock_popen, bench, engagements_dir):
+        mgr = ConnectionManager(engagements_dir)
+        sid = mgr.connect("t", model="pm5")
+        bench["responses"][(bench["pm5"], "/dev/ttyACM0")] = _make_completed_process(stdout="ok")
+        proc = MagicMock()
+        proc.poll.return_value = 0
+        proc.returncode = 0
+        proc.stdout.read.return_value = b""
+        proc.stderr.read.return_value = b""
+        mock_popen.return_value = proc
+        mgr.run_sniff(sid, "hf 14a sniff")
+        argv, kwargs = mock_popen.call_args[0][0], mock_popen.call_args[1]
+        artifacts = str(mgr.get_artifacts_path(sid))
+        assert "--incognito" in argv
+        assert kwargs["cwd"] == artifacts
+        assert kwargs["env"]["HOME"] == artifacts
