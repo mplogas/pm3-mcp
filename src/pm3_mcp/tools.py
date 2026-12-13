@@ -21,6 +21,7 @@ from typing import Any
 from pm3_mcp import parsers
 from pm3_mcp.parsers import sector_to_trailer
 from pm3_mcp.connection import ConnectionManager
+from pm3_mcp.devices import ConfigError, DeviceSelectionError
 
 log = logging.getLogger(__name__)
 
@@ -86,31 +87,45 @@ _DUMP_COMMANDS = {
 }
 
 
+async def tool_list_devices(manager: ConnectionManager) -> dict[str, Any]:
+    """Probe attached Proxmarks. Returns {"devices": [...]} or {"error": ...}."""
+    try:
+        return {"devices": [d.to_dict() for d in manager.list_devices()]}
+    except ConfigError as exc:
+        return {"error": str(exc)}
+
+
 async def tool_connect(
     manager: ConnectionManager,
     port: str | None,
     engagement_name: str,
     engagement_path: str | None = None,
+    model: str | None = None,
 ) -> dict[str, Any]:
-    """Connect to a PM3 device and create an engagement folder.
+    """Connect to a Proxmark and create an engagement folder.
 
-    Returns session_id, port, and engagement path on success.
-    Returns {"error": ...} on failure.
+    On a selection failure the error carries the probed devices so the
+    caller can retry with port or model.
     """
     try:
-        session_id = manager.connect(engagement_name, port=port, engagement_path=engagement_path)
+        session_id = manager.connect(
+            engagement_name, port=port, engagement_path=engagement_path, model=model
+        )
+    except DeviceSelectionError as exc:
+        return {"error": str(exc), "devices": [d.to_dict() for d in exc.devices]}
     except Exception as exc:
         log.error("connect failed: %s", exc)
         return {"error": str(exc)}
-
-    if session_id is None:
-        return {"error": "PM3 not found or not responding"}
 
     session = manager.get(session_id)
     return {
         "session_id": session_id,
         "port": session["port"],
         "engagement_path": session["engagement_path"],
+        "model": session["model"],
+        "serial": session["serial"],
+        "firmware": session["firmware"],
+        "experimental": session["model"] == "pm5",
     }
 
 

@@ -2,7 +2,7 @@
 
 MCP server for Proxmark3 RFID/NFC tag identification and reading. Wraps the [iceman firmware](https://github.com/RfidResearchGroup/proxmark3) client to detect, identify, and dump tag contents via single subprocess calls. Exposes operations as [Model Context Protocol](https://modelcontextprotocol.io/) tools over stdio transport.
 
-Built for use with Claude Code on a Raspberry Pi 5, but works with any MCP client on any system with a Proxmark3.
+Built for use with Claude Code on a Raspberry Pi 5, but works with any MCP client on any system with a Proxmark3. Proxmark5 support is experimental (see below).
 
 ## What it does
 
@@ -12,6 +12,7 @@ Built for use with Claude Code on a Raspberry Pi 5, but works with any MCP clien
 - **Block reading:** read individual MIFARE Classic blocks with key authentication
 - **Memory dumping:** full tag dumps (MIFARE Classic 1K/4K, Ultralight) saved as artifacts
 - **Engagement logging:** timestamped command log (JSONL), per-engagement folders
+- **Multiple Proxmarks:** PM3 and PM5 attached at once, each driven by the client matching its firmware
 
 ## Requirements
 
@@ -48,10 +49,30 @@ Add to your `.mcp.json`:
 
 Set `PIDEV_ENGAGEMENTS_DIR` to control where engagement logs are written. Defaults to `./engagements/` relative to the package root.
 
+### Client per model (optional)
+
+The pm3 client must be built from the same source as the device firmware; a mismatch fails with `Capabilities structure version ... (v7 != v13)`. When several Proxmarks run different firmware, map each model to its client in `~/.config/pm3-mcp/config.json` (override the path with `PM3_MCP_CONFIG`):
+
+```json
+{
+  "clients": {
+    "pm3": "/usr/local/bin/pm3",
+    "pm5": "/home/user/proxmark/proxmark3-pm5fw/client/proxmark3"
+  }
+}
+```
+
+Without the file, the `pm3` found on PATH is used for every device. Each attached Proxmark is probed with `hw version` through every configured client; the first that talks wins and is cached per USB serial for the process lifetime. The config is re-read on each probe; an invalid file makes `list_devices` and `connect` return an error.
+
+### Proxmark5 status
+
+PM5 support is experimental. The device is identified by the `[ Proxmark5 ]` banner in `hw version`. All tools run on it unchanged, and every result from a PM5 session carries `"experimental": true`. `sniff_*`, `nested` and `autopwn` additionally carry a `pm5_note`: upstream Iceman fixes for PM5 sniff sample handling (#3917) and weak-PRNG nested recovery (#3709) are in progress, so failures there may be firmware artifacts. PM5-specific features (Flipper link, BLE/WiFi module, power management) are not exposed. Tested against PM5 firmware `v4.21611-1911-g23ce7229a`.
+
 ## Tools
 
 | Tool | Safety Tier | Description |
 |---|---|---|
+| `list_devices` | read-only | Attached Proxmarks: port, USB serial, model, firmware, working client |
 | `hw_status` | read-only | Device info, firmware, key dictionaries loaded |
 | `detect_tag` | read-only | Auto-detect any LF/HF tag on the reader |
 | `hf_info` | read-only | Detailed HF tag identification (ISO14443A) |
@@ -74,7 +95,7 @@ Set `PIDEV_ENGAGEMENTS_DIR` to control where engagement logs are written. Defaul
 | `iso15693_info` | read-only | ISO 15693 tag information (UID, type, manufacturer) |
 | `iso15693_rdbl` | read-only | Read an ISO 15693 block |
 | `iso15693_dump` | read-only | Dump ISO 15693 tag memory to file |
-| `connect` | allowed-write | Validate PM3, create engagement folder |
+| `connect` | allowed-write | Select a Proxmark (by `port` or `model`), create engagement folder |
 | `disconnect` | allowed-write | Finalize command log |
 | `sniff_start` | allowed-write | Start sniffing reader-tag communication (blocks until PM3 button press) |
 | `sniff_stop` | allowed-write | Retrieve and decode sniffed trace data |
@@ -104,7 +125,9 @@ Proxmark3 (iceman fw) via USB serial
 
 - `connection.py` is the only module that calls subprocess. Each tool call runs one `pm3 -c` command (no persistent process).
 - `parsers.py` handles the text output parsing, separated from tool logic. PM3 output format varies by command and iceman version.
-- Port auto-detection scans `/dev/ttyACM*` when no port is specified.
+- `devices.py` holds the client config and Proxmark discovery; it never calls subprocess.
+- Auto-detection only probes ports whose `/dev/serial/by-id` name contains `proxmark`, so other serial devices (bus adapters, bench supplies) never receive pm3 frames. Without `/dev/serial/by-id` it falls back to every `/dev/ttyACM*`.
+- With several Proxmarks attached and neither `port` nor `model` given, `connect` refuses and returns the probed device list.
 
 ## Project Integration
 
@@ -114,7 +137,8 @@ The `connect` tool accepts an optional `engagement_path` parameter. When provide
 
 - **~1s overhead per command:** each call connects/disconnects at USB level. Acceptable for identification workflows.
 - **Output parsing fragility:** PM3 output format changes between iceman releases. Parsers may need updates on firmware upgrade.
-- **Exclusive device access:** only one client can use the PM3 at a time.
+- **Exclusive device access:** only one client can use a Proxmark at a time.
+- **Client/firmware coupling:** reflashing a device while the server runs invalidates its cached client. The next command fails with a mismatch error; reconnect to re-probe.
 - **Tag must be on the antenna:** RFID/NFC requires physical proximity (~5cm HF, ~10cm LF).
 
 ## Tests

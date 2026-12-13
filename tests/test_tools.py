@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 from pathlib import Path
 
 from pm3_mcp.connection import ConnectionManager
+from pm3_mcp.devices import ConfigError, DeviceInfo, DeviceSelectionError
 from pm3_mcp import tools
 
 
@@ -40,6 +41,7 @@ class TestConnect:
         mgr.get.return_value = {
             "port": "/dev/ttyACM0",
             "engagement_path": "/tmp/engagements/test",
+            "model": "pm3", "serial": "S", "client": "/usr/bin/pm3", "firmware": {},
         }
 
         result = await tools.tool_connect(mgr, "/dev/ttyACM0", "my-tag")
@@ -47,18 +49,53 @@ class TestConnect:
         assert result["session_id"] == "abc12345"
         assert result["port"] == "/dev/ttyACM0"
         assert "engagement_path" in result
-        mgr.connect.assert_called_once_with("my-tag", port="/dev/ttyACM0", engagement_path=None)
+        mgr.connect.assert_called_once_with("my-tag", port="/dev/ttyACM0", engagement_path=None, model=None)
+        assert result["experimental"] is False
 
     @pytest.mark.asyncio
-    async def test_connect_returns_none(self):
-        """manager.connect() returns None when PM3 is not found/responding."""
+    async def test_connect_error_includes_devices(self):
         mgr = _make_manager()
-        mgr.connect.return_value = None
+        found = [DeviceInfo("/dev/ttyACM0", "S5", "pm5", "/c5", None, None),
+                 DeviceInfo("/dev/ttyACM1", "S3", "pm3", "/c3", None, None)]
+        mgr.connect.side_effect = DeviceSelectionError("multiple Proxmarks attached", found)
 
-        result = await tools.tool_connect(mgr, "/dev/ttyACM0", "my-tag")
+        result = await tools.tool_connect(mgr, None, "t")
 
-        assert "error" in result
-        assert result["error"]
+        assert result["error"] == "multiple Proxmarks attached"
+        assert [d["model"] for d in result["devices"]] == ["pm5", "pm3"]
+
+    @pytest.mark.asyncio
+    async def test_connect_pm5_marks_experimental(self):
+        mgr = _make_manager()
+        mgr.connect.return_value = "s5"
+        mgr.get.return_value = {
+            "port": "/dev/ttyACM0", "engagement_path": "/tmp/e", "model": "pm5",
+            "serial": "S5", "client": "/c5", "firmware": {"os": "fw"},
+        }
+
+        result = await tools.tool_connect(mgr, None, "t", model="pm5")
+
+        mgr.connect.assert_called_once_with("t", port=None, engagement_path=None, model="pm5")
+        assert (result["model"], result["serial"], result["experimental"]) == ("pm5", "S5", True)
+        assert result["firmware"] == {"os": "fw"}
+        assert "client" not in result
+
+    @pytest.mark.asyncio
+    async def test_list_devices_returns_device_dicts(self):
+        mgr = _make_manager()
+        mgr.list_devices.return_value = [DeviceInfo("/dev/ttyACM0", "S5", "pm5", "/c5", None, None)]
+
+        result = await tools.tool_list_devices(mgr)
+
+        assert result == {"devices": [{"port": "/dev/ttyACM0", "serial": "S5", "model": "pm5",
+                                       "client": "/c5", "firmware": None, "error": None}]}
+
+    @pytest.mark.asyncio
+    async def test_list_devices_reports_config_error(self):
+        mgr = _make_manager()
+        mgr.list_devices.side_effect = ConfigError("bad")
+
+        assert await tools.tool_list_devices(mgr) == {"error": "bad"}
 
     @pytest.mark.asyncio
     async def test_connect_auto_detect(self):
@@ -68,12 +105,13 @@ class TestConnect:
         mgr.get.return_value = {
             "port": "/dev/ttyACM1",
             "engagement_path": "/tmp/engagements/auto",
+            "model": "pm3", "serial": None, "client": "/usr/bin/pm3", "firmware": None,
         }
 
         result = await tools.tool_connect(mgr, None, "auto-tag")
 
         assert result["session_id"] == "def67890"
-        mgr.connect.assert_called_once_with("auto-tag", port=None, engagement_path=None)
+        mgr.connect.assert_called_once_with("auto-tag", port=None, engagement_path=None, model=None)
 
     @pytest.mark.asyncio
     async def test_connect_exception_returns_error(self):
