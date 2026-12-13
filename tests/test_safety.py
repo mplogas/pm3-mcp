@@ -14,6 +14,9 @@ class TestClassifyTool:
                      "iclass_dump", "iso15693_dump", "iclass_chk", "iclass_loclass"]:
             assert classify_tool(tool) == SafetyTier.READ_ONLY
 
+    def test_list_devices_is_read_only(self):
+        assert classify_tool("list_devices") == SafetyTier.READ_ONLY
+
     def test_allowed_write_tools(self):
         for tool in ["connect", "disconnect", "sniff_start", "sniff_stop"]:
             assert classify_tool(tool) == SafetyTier.ALLOWED_WRITE

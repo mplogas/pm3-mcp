@@ -18,9 +18,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from pm3_mcp import parsers
+from pm3_mcp import devices, parsers
 from pm3_mcp.parsers import sector_to_trailer
 from pm3_mcp.connection import ConnectionManager
+from pm3_mcp.devices import ClientMismatchError, ConfigError, DeviceSelectionError
 
 log = logging.getLogger(__name__)
 
@@ -86,31 +87,45 @@ _DUMP_COMMANDS = {
 }
 
 
+async def tool_list_devices(manager: ConnectionManager) -> dict[str, Any]:
+    """Probe attached Proxmarks. Returns {"devices": [...]} or {"error": ...}."""
+    try:
+        return {"devices": [d.to_dict() for d in manager.list_devices()]}
+    except ConfigError as exc:
+        return {"error": str(exc)}
+
+
 async def tool_connect(
     manager: ConnectionManager,
     port: str | None,
     engagement_name: str,
     engagement_path: str | None = None,
+    model: str | None = None,
 ) -> dict[str, Any]:
-    """Connect to a PM3 device and create an engagement folder.
+    """Connect to a Proxmark and create an engagement folder.
 
-    Returns session_id, port, and engagement path on success.
-    Returns {"error": ...} on failure.
+    On a selection failure the error carries the probed devices so the
+    caller can retry with port or model.
     """
     try:
-        session_id = manager.connect(engagement_name, port=port, engagement_path=engagement_path)
+        session_id = manager.connect(
+            engagement_name, port=port, engagement_path=engagement_path, model=model
+        )
+    except DeviceSelectionError as exc:
+        return {"error": str(exc), "devices": [d.to_dict() for d in exc.devices]}
     except Exception as exc:
         log.error("connect failed: %s", exc)
         return {"error": str(exc)}
-
-    if session_id is None:
-        return {"error": "PM3 not found or not responding"}
 
     session = manager.get(session_id)
     return {
         "session_id": session_id,
         "port": session["port"],
         "engagement_path": session["engagement_path"],
+        "model": session["model"],
+        "serial": session["serial"],
+        "firmware": session["firmware"],
+        "experimental": session["model"] == "pm5",
     }
 
 
@@ -309,19 +324,16 @@ async def tool_dump_tag(
     dump_path = str(artifacts_path)
     base_command = _DUMP_COMMANDS[tag_type]
 
-    # iceman pm3 reads ~/.proxmark3/preferences.json at startup and uses
-    # file.default.savepath / .dumppath (default $HOME) for output, IGNORING
-    # the process cwd. Pass -f <absolute-path-prefix> to force output into
-    # the engagement sandbox. Filename convention is <tag_type>-dump.{bin,json}
-    # so we don't need to know the UID at this layer.
+    # The client runs --incognito with HOME pinned to artifacts/ (see
+    # connection._client_env), so its default save path is already the
+    # engagement. The explicit -f prefix keeps a stable filename,
+    # <tag_type>-dump.{bin,json}, without knowing the UID at this layer.
     output_prefix = artifacts_path / f"{tag_type}-dump"
     command = f"{base_command} -f {output_prefix}"
     if key_file is not None:
         command = f"{command} -k {key_file}"
 
     try:
-        # cwd is kept as defence-in-depth for the rare iceman build that
-        # honors process cwd over the prefs file.
         result = manager.run_command(session_id, command, timeout=120, cwd=artifacts_path)
     except KeyError:
         return {"error": f"session not found: {session_id}"}
@@ -335,28 +347,34 @@ async def tool_dump_tag(
 async def tool_autopwn(
     manager: ConnectionManager,
     session_id: str,
+    use_dictionary: bool = True,
 ) -> dict[str, Any]:
     """Run 'hf mf autopwn' and dump all sector keys to the engagement artifacts directory.
 
-    Uses a 300-second timeout. Returns parsed autopwn result or {"error": ...}.
+    Timeout: 600 s plus the configured dictionary allowance. Returns parsed
+    autopwn result or {"error": ...}; a timeout returns the keys found so far.
     """
     artifacts_path = manager.get_artifacts_path(session_id)
     if artifacts_path is None:
         return {"error": f"session not found: {session_id}"}
 
-    # autopwn generates hf-mf-<UID>-dump.bin/.json/-key.bin in the cwd.
-    # -f is for dictionary input, not output path.
-    command = "hf mf autopwn"
+    # autopwn writes hf-mf-<UID>-dump.bin/.json and -key.bin to the client's
+    # default save path, which is the session's artifacts/ (HOME is pinned
+    # there). -f is dictionary input, not an output path.
+    try:
+        command, dictionary = _with_dictionary("hf mf autopwn", "mifare", use_dictionary)
+    except ConfigError as exc:
+        return {"error": str(exc)}
 
     try:
-        result = manager.run_command(session_id, command, timeout=600)
+        result = manager.run_command(session_id, command, timeout=_dictionary_timeout(600, dictionary))
     except KeyError:
         return {"error": f"session not found: {session_id}"}
     except Exception as exc:
         log.error("autopwn failed: %s", exc)
         return {"error": str(exc)}
 
-    return parsers.parse_autopwn(result.get("output", ""))
+    return _key_result(result, dictionary, parsers.parse_autopwn)
 
 
 async def tool_darkside(
@@ -454,7 +472,7 @@ async def tool_hardnested(
     )
 
     try:
-        result = manager.run_command(session_id, command, timeout=120)
+        result = manager.run_command(session_id, command, timeout=1800)
     except KeyError:
         return {"error": f"session not found: {session_id}"}
     except Exception as exc:
@@ -464,10 +482,70 @@ async def tool_hardnested(
     return parsers.parse_hardnested(result.get("output", ""))
 
 
+def _with_dictionary(command: str, family: str, use: bool = True) -> tuple[str, str | None]:
+    """Append the configured dictionary for family as -f. Raises ConfigError.
+
+    With use=False the config is not read at all, so a broken dictionaries
+    section cannot block a quick built-in-keys check.
+    """
+    if not use:
+        return command, None
+    dictionary = devices.load_dictionaries().get(family)
+    return (f"{command} -f {dictionary}" if dictionary else command), dictionary
+
+
+# Bench, PM3 on a 1K card with no key matching: 2506 keys took 479 s with
+# hf mf chk and 453 s with hf mf fchk (~0.19 s/key). Budget with headroom.
+_SECONDS_PER_DICTIONARY_KEY = 0.25
+
+
+def _dictionary_timeout(base: int, dictionary: str | None) -> int:
+    """Base timeout plus worst-case time to try every dictionary key."""
+    if not dictionary:
+        return base
+    return base + int(devices.dictionary_key_count(dictionary) * _SECONDS_PER_DICTIONARY_KEY)
+
+
+_DICTIONARY_LOADED = re.compile(r"Loaded\s+(\d+)\s+keys from dictionary file")
+
+
+def _key_run_error(result: dict[str, Any], dictionary: str | None) -> str | None:
+    """Reason a key-check run produced no trustworthy result, else None.
+
+    Without this, a dictionary the client could not load parses as "no keys
+    found".
+    """
+    if dictionary:
+        loaded = _DICTIONARY_LOADED.search(result.get("output", ""))
+        if loaded is None or int(loaded.group(1)) == 0:
+            return f"pm3 client loaded no keys from dictionary {dictionary}"
+    return None
+
+
+def _key_result(result: dict[str, Any], dictionary: str | None, parse) -> dict[str, Any]:
+    """Parse a key-check run, or return why it cannot be trusted.
+
+    A timeout returns the keys parsed so far with partial=True. Records the
+    dictionary passed with -f (None: none passed).
+    """
+    if result.get("error") == "timeout":
+        # Keys found before the deadline are real; keep them, flag the rest as unknown.
+        return {
+            **parse(result.get("output", "")),
+            "error": "pm3 client timed out before the key check finished; results are partial",
+            "partial": True,
+            "dictionary": dictionary,
+        }
+    error = _key_run_error(result, dictionary)
+    parsed = {"error": error} if error else parse(result.get("output", ""))
+    return {**parsed, "dictionary": dictionary}
+
+
 async def tool_chk_keys(
     manager: ConnectionManager,
     session_id: str,
     key_list: list[str] | None = None,
+    use_dictionary: bool = True,
 ) -> dict[str, Any]:
     """Run 'hf mf chk --1k' to check default and provided keys against all sectors.
 
@@ -485,16 +563,20 @@ async def tool_chk_keys(
     if key_list:
         for key in key_list:
             command += f" -k {key}"
+    try:
+        command, dictionary = _with_dictionary(command, "mifare", use_dictionary)
+    except ConfigError as exc:
+        return {"error": str(exc)}
 
     try:
-        result = manager.run_command(session_id, command, timeout=60)
+        result = manager.run_command(session_id, command, timeout=_dictionary_timeout(60, dictionary))
     except KeyError:
         return {"error": f"session not found: {session_id}"}
     except Exception as exc:
         log.error("chk_keys failed: %s", exc)
         return {"error": str(exc)}
 
-    return parsers.parse_chk_keys(result.get("output", ""))
+    return _key_result(result, dictionary, parsers.parse_chk_keys)
 
 
 async def tool_desfire_info(
@@ -740,27 +822,33 @@ async def tool_iclass_chk(
     session_id: str,
     credit: bool = False,
     elite: bool = False,
+    use_dictionary: bool = True,
 ) -> dict[str, Any]:
-    """Run 'hf iclass chk' to check keys from the built-in dictionary.
+    """Run 'hf iclass chk' against the stock dictionary, or the configured one.
 
     credit: check as credit key instead of debit.
-    elite: apply elite key diversification.
+    elite: apply elite key diversification; uses the "iclass_elite" dictionary.
     """
     command = "hf iclass chk"
     if credit:
         command += " --credit"
     if elite:
         command += " --elite"
+    try:
+        family = "iclass_elite" if elite else "iclass"
+        command, dictionary = _with_dictionary(command, family, use_dictionary)
+    except ConfigError as exc:
+        return {"error": str(exc)}
 
     try:
-        result = manager.run_command(session_id, command, timeout=120)
+        result = manager.run_command(session_id, command, timeout=_dictionary_timeout(120, dictionary))
     except KeyError:
         return {"error": f"session not found: {session_id}"}
     except Exception as exc:
         log.error("iclass_chk failed: %s", exc)
         return {"error": str(exc)}
 
-    return parsers.parse_iclass_chk(result.get("output", ""))
+    return _key_result(result, dictionary, parsers.parse_iclass_chk)
 
 
 async def tool_iclass_loclass(
@@ -1021,6 +1109,8 @@ async def tool_sniff_start(
         result = manager.run_sniff(session_id, command)
     except KeyError:
         return {"error": f"session not found: {session_id}"}
+    except ClientMismatchError as exc:
+        return {"error": str(exc)}
 
     return {
         "success": result.get("success", False),

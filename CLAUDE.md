@@ -22,7 +22,16 @@ transport.
 
 connection.py is the ONLY module that calls subprocess. Everything else talks
 to connection.py. Each tool call runs a single pm3 command (no persistent
-process).
+process). Each session carries its own pm3 client binary, selected by probing
+with `hw version`; the client must match the device firmware.
+
+devices.py holds pure helpers: config (~/.config/pm3-mcp/config.json, sections
+"clients" model -> client path and "dictionaries" tag family -> .dic file),
+/dev/serial/by-id Proxmark discovery, DeviceInfo. No subprocess calls.
+
+Proxmark5 support is experimental. server.py `_annotate_pm5` adds
+`experimental: true` (and a `pm5_note` for sniff/nested/autopwn) to every PM5
+session result in one place.
 
 parsers.py contains output parsing logic, separated from tool logic. Each PM3
 command has its own parser function.
@@ -31,7 +40,7 @@ command has its own parser function.
 
 Three tiers enforced at the MCP server boundary:
 
-- **read-only**: full autonomy (hw_status, detect_tag, hf_info, lf_info, read_block, dump_tag, autopwn, darkside, nested, hardnested, chk_keys, desfire_info, desfire_apps, desfire_files, iclass_info, iclass_rdbl, iclass_dump, iclass_chk, iclass_loclass, iso15693_info, iso15693_rdbl, iso15693_dump)
+- **read-only**: full autonomy (list_devices, hw_status, detect_tag, hf_info, lf_info, read_block, dump_tag, autopwn, darkside, nested, hardnested, chk_keys, desfire_info, desfire_apps, desfire_files, iclass_info, iclass_rdbl, iclass_dump, iclass_chk, iclass_loclass, iso15693_info, iso15693_rdbl, iso15693_dump)
 - **allowed-write**: autonomous but logged (connect, disconnect, sniff_start, sniff_stop)
 - **approval-write**: blocks until human confirms (mf_wrbl, mf_restore, iclass_wrbl, iso15693_wrbl). Writing overwrites tag data irreversibly.
 
@@ -48,7 +57,7 @@ Three tiers enforced at the MCP server boundary:
 
 ## Prerequisites
 
-- Proxmark3 with iceman firmware (pm3 client on PATH)
+- Proxmark3 or Proxmark5 with iceman firmware, and a pm3 client built from matching source (on PATH, or per model in the config file)
 - User in dialout group for serial access
 
 ## Style

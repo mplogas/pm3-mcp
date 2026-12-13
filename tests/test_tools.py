@@ -8,7 +8,8 @@ from unittest.mock import MagicMock
 from pathlib import Path
 
 from pm3_mcp.connection import ConnectionManager
-from pm3_mcp import tools
+from pm3_mcp.devices import ClientMismatchError, ConfigError, DeviceInfo, DeviceSelectionError
+from pm3_mcp import parsers, tools
 
 
 # ---------------------------------------------------------------------------
@@ -40,6 +41,7 @@ class TestConnect:
         mgr.get.return_value = {
             "port": "/dev/ttyACM0",
             "engagement_path": "/tmp/engagements/test",
+            "model": "pm3", "serial": "S", "client": "/usr/bin/pm3", "firmware": {},
         }
 
         result = await tools.tool_connect(mgr, "/dev/ttyACM0", "my-tag")
@@ -47,18 +49,53 @@ class TestConnect:
         assert result["session_id"] == "abc12345"
         assert result["port"] == "/dev/ttyACM0"
         assert "engagement_path" in result
-        mgr.connect.assert_called_once_with("my-tag", port="/dev/ttyACM0", engagement_path=None)
+        mgr.connect.assert_called_once_with("my-tag", port="/dev/ttyACM0", engagement_path=None, model=None)
+        assert result["experimental"] is False
 
     @pytest.mark.asyncio
-    async def test_connect_returns_none(self):
-        """manager.connect() returns None when PM3 is not found/responding."""
+    async def test_connect_error_includes_devices(self):
         mgr = _make_manager()
-        mgr.connect.return_value = None
+        found = [DeviceInfo("/dev/ttyACM0", "S5", "pm5", "/c5", None, None),
+                 DeviceInfo("/dev/ttyACM1", "S3", "pm3", "/c3", None, None)]
+        mgr.connect.side_effect = DeviceSelectionError("multiple Proxmarks attached", found)
 
-        result = await tools.tool_connect(mgr, "/dev/ttyACM0", "my-tag")
+        result = await tools.tool_connect(mgr, None, "t")
 
-        assert "error" in result
-        assert result["error"]
+        assert result["error"] == "multiple Proxmarks attached"
+        assert [d["model"] for d in result["devices"]] == ["pm5", "pm3"]
+
+    @pytest.mark.asyncio
+    async def test_connect_pm5_marks_experimental(self):
+        mgr = _make_manager()
+        mgr.connect.return_value = "s5"
+        mgr.get.return_value = {
+            "port": "/dev/ttyACM0", "engagement_path": "/tmp/e", "model": "pm5",
+            "serial": "S5", "client": "/c5", "firmware": {"os": "fw"},
+        }
+
+        result = await tools.tool_connect(mgr, None, "t", model="pm5")
+
+        mgr.connect.assert_called_once_with("t", port=None, engagement_path=None, model="pm5")
+        assert (result["model"], result["serial"], result["experimental"]) == ("pm5", "S5", True)
+        assert result["firmware"] == {"os": "fw"}
+        assert "client" not in result
+
+    @pytest.mark.asyncio
+    async def test_list_devices_returns_device_dicts(self):
+        mgr = _make_manager()
+        mgr.list_devices.return_value = [DeviceInfo("/dev/ttyACM0", "S5", "pm5", "/c5", None, None)]
+
+        result = await tools.tool_list_devices(mgr)
+
+        assert result == {"devices": [{"port": "/dev/ttyACM0", "serial": "S5", "model": "pm5",
+                                       "client": "/c5", "firmware": None, "error": None}]}
+
+    @pytest.mark.asyncio
+    async def test_list_devices_reports_config_error(self):
+        mgr = _make_manager()
+        mgr.list_devices.side_effect = ConfigError("bad")
+
+        assert await tools.tool_list_devices(mgr) == {"error": "bad"}
 
     @pytest.mark.asyncio
     async def test_connect_auto_detect(self):
@@ -68,12 +105,13 @@ class TestConnect:
         mgr.get.return_value = {
             "port": "/dev/ttyACM1",
             "engagement_path": "/tmp/engagements/auto",
+            "model": "pm3", "serial": None, "client": "/usr/bin/pm3", "firmware": None,
         }
 
         result = await tools.tool_connect(mgr, None, "auto-tag")
 
         assert result["session_id"] == "def67890"
-        mgr.connect.assert_called_once_with("auto-tag", port=None, engagement_path=None)
+        mgr.connect.assert_called_once_with("auto-tag", port=None, engagement_path=None, model=None)
 
     @pytest.mark.asyncio
     async def test_connect_exception_returns_error(self):
@@ -616,16 +654,6 @@ class TestHardnested:
         assert result["key"] == "4D57414C5648"
 
     @pytest.mark.asyncio
-    async def test_hardnested_timeout_120(self, hardnested_success_output):
-        mgr = _make_manager()
-        mgr.run_command.return_value = _run_ok(hardnested_success_output)
-
-        await tools.tool_hardnested(mgr, "abc12345", "FFFFFFFFFFFF", "A", 1, "A")
-
-        kwargs = mgr.run_command.call_args[1]
-        assert kwargs.get("timeout") == 120
-
-    @pytest.mark.asyncio
     async def test_hardnested_nonexistent_session(self):
         mgr = _make_manager()
         mgr.run_command.side_effect = KeyError("abc12345")
@@ -1108,3 +1136,249 @@ class TestCommandInjectionPrevention:
         result = await tools.tool_iso15693_rdbl(mgr, "sess", -1)
         assert "error" in result
         mgr.run_command.assert_not_called()
+
+
+class TestClientMismatchSurfaces:
+    """A reflashed device must surface as an error, not as 'no tag' or 'no keys'."""
+
+    @pytest.mark.asyncio
+    async def test_detect_tag_reports_client_mismatch(self):
+        mgr = _make_manager()
+        mgr.run_command.side_effect = ClientMismatchError("Capabilities structure version ... reconnect")
+        result = await tools.tool_detect_tag(mgr, "s")
+        assert "Capabilities" in result["error"]
+
+    @pytest.mark.asyncio
+    async def test_sniff_start_reports_client_mismatch(self):
+        mgr = _make_manager()
+        mgr.run_sniff.side_effect = ClientMismatchError("Capabilities structure version ... reconnect")
+        result = await tools.tool_sniff_start(mgr, "s", "14a")
+        assert "Capabilities" in result["error"]
+
+
+class TestConfiguredDictionaries:
+    """Configured dictionaries reach the client as -f and are reported for provenance."""
+
+    @pytest.fixture
+    def dictionaries(self, tmp_path, monkeypatch):
+        import json
+        paths = {}
+        for family in ("mifare", "iclass", "iclass_elite"):
+            dic = tmp_path / f"{family}.dic"
+            dic.write_text("A0A1A2A3A4A5\n")
+            paths[family] = str(dic)
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"dictionaries": paths}))
+        monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+        return paths
+
+    def _mgr(self, output="[+] Loaded 1 keys from dictionary file `x.dic`\n"):
+        mgr = _make_manager()
+        mgr.run_command.return_value = _run_ok(output)
+        mgr.get_artifacts_path.return_value = Path("/tmp/eng/artifacts")
+        return mgr
+
+    @pytest.mark.asyncio
+    async def test_chk_keys_passes_mifare_dictionary(self, dictionaries):
+        mgr = self._mgr()
+        result = await tools.tool_chk_keys(mgr, "s")
+        assert f" -f {dictionaries['mifare']}" in mgr.run_command.call_args[0][1]
+        assert result["dictionary"] == dictionaries["mifare"]
+
+    @pytest.mark.asyncio
+    async def test_autopwn_passes_mifare_dictionary(self, dictionaries):
+        mgr = self._mgr()
+        result = await tools.tool_autopwn(mgr, "s")
+        assert f" -f {dictionaries['mifare']}" in mgr.run_command.call_args[0][1]
+        assert result["dictionary"] == dictionaries["mifare"]
+
+    @pytest.mark.asyncio
+    async def test_iclass_chk_passes_iclass_dictionary(self, dictionaries):
+        mgr = self._mgr()
+        result = await tools.tool_iclass_chk(mgr, "s")
+        assert f" -f {dictionaries['iclass']}" in mgr.run_command.call_args[0][1]
+        assert result["dictionary"] == dictionaries["iclass"]
+
+    @pytest.mark.asyncio
+    async def test_iclass_chk_elite_uses_elite_dictionary(self, dictionaries):
+        mgr = self._mgr()
+        result = await tools.tool_iclass_chk(mgr, "s", elite=True)
+        command = mgr.run_command.call_args[0][1]
+        assert f" -f {dictionaries['iclass_elite']}" in command and "--elite" in command
+        assert result["dictionary"] == dictionaries["iclass_elite"]
+
+    @pytest.mark.asyncio
+    async def test_iclass_chk_elite_without_elite_dictionary_keeps_stock_elite(self, tmp_path, monkeypatch):
+        # A non-elite iclass file must not replace the client's 729-key elite dictionary.
+        import json
+        dic = tmp_path / "iclass.dic"
+        dic.write_text("0011223344556677\n")
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"dictionaries": {"iclass": str(dic)}}))
+        monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+        mgr = self._mgr()
+        result = await tools.tool_iclass_chk(mgr, "s", elite=True)
+        assert " -f " not in mgr.run_command.call_args[0][1]
+        assert result["dictionary"] is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("output", [
+        "[!] An error occurred while loading the dictionary!\n",
+        "[+] Loaded 0 keys from dictionary file `x.dic`\n",
+    ])
+    async def test_dictionary_the_client_did_not_load_is_an_error(self, dictionaries, output):
+        mgr = self._mgr(output)
+        result = await tools.tool_chk_keys(mgr, "s")
+        assert dictionaries["mifare"] in result["error"]
+        assert "keys" not in result
+
+    @pytest.mark.asyncio
+    async def test_without_config_commands_are_unchanged(self):
+        mgr = self._mgr()
+        result = await tools.tool_chk_keys(mgr, "s")
+        assert mgr.run_command.call_args[0][1] == "hf mf chk --1k"
+        assert result["dictionary"] is None
+
+    @pytest.mark.asyncio
+    async def test_invalid_dictionary_config_is_an_error_not_a_silent_fallback(self, tmp_path, monkeypatch):
+        import json
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"dictionaries": {"mifare": str(tmp_path / "gone.dic")}}))
+        monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+        mgr = self._mgr()
+        result = await tools.tool_autopwn(mgr, "s")
+        assert "gone.dic" in result["error"]
+        mgr.run_command.assert_not_called()
+
+
+class TestKeyToolTimeouts:
+    """A client timeout must not be reported as 'no keys found'."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call", [
+        lambda m: tools.tool_chk_keys(m, "s"),
+        lambda m: tools.tool_autopwn(m, "s"),
+        lambda m: tools.tool_iclass_chk(m, "s"),
+    ])
+    async def test_timeout_is_an_error(self, call):
+        mgr = _make_manager()
+        mgr.get_artifacts_path.return_value = Path("/tmp/eng/artifacts")
+        mgr.run_command.return_value = {"success": False, "output": "", "returncode": -1, "error": "timeout"}
+        result = await call(mgr)
+        assert "timed out" in result["error"]
+
+
+class TestDictionaryTimeouts:
+    """Bench, PM3 1K card, no key matching: 2506 keys took 479 s (hf mf chk) and
+    453 s (hf mf fchk), about 0.19 s per key. Timeouts must cover that."""
+
+    MEASURED_SECONDS_PER_KEY = 0.19
+
+    @pytest.fixture
+    def big_dictionary(self, tmp_path, monkeypatch):
+        import json
+        dic = tmp_path / "big.dic"
+        dic.write_text("# comment\n\n" + "".join(f"{i:012X}\n" for i in range(2000)))
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"dictionaries": {"mifare": str(dic)}}))
+        monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+        return 2000
+
+    def _mgr(self):
+        mgr = _make_manager()
+        mgr.run_command.return_value = _run_ok("[+] Loaded 2000 keys from dictionary file `big.dic`\n")
+        mgr.get_artifacts_path.return_value = Path("/tmp/eng/artifacts")
+        return mgr
+
+    @pytest.mark.asyncio
+    async def test_chk_keys_timeout_covers_dictionary(self, big_dictionary):
+        mgr = self._mgr()
+        await tools.tool_chk_keys(mgr, "s")
+        assert mgr.run_command.call_args.kwargs["timeout"] > big_dictionary * self.MEASURED_SECONDS_PER_KEY
+
+    @pytest.mark.asyncio
+    async def test_autopwn_timeout_covers_dictionary_plus_attacks(self, big_dictionary):
+        mgr = self._mgr()
+        await tools.tool_autopwn(mgr, "s")
+        assert mgr.run_command.call_args.kwargs["timeout"] > 600 + big_dictionary * self.MEASURED_SECONDS_PER_KEY
+
+    @pytest.mark.asyncio
+    async def test_chk_keys_without_dictionary_keeps_short_timeout(self):
+        mgr = self._mgr()
+        await tools.tool_chk_keys(mgr, "s")
+        assert mgr.run_command.call_args.kwargs["timeout"] == 60
+
+
+class TestFastModeSkipsDictionary:
+    """use_dictionary=False: built-in keys only, short timeout, skip recorded as dictionary=None."""
+
+    @pytest.fixture
+    def configured(self, tmp_path, monkeypatch):
+        import json
+        paths = {}
+        for family in ("mifare", "iclass", "iclass_elite"):
+            dic = tmp_path / f"{family}.dic"
+            dic.write_text("".join(f"{i:016X}\n" for i in range(2000)))
+            paths[family] = str(dic)
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"dictionaries": paths}))
+        monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+        return paths
+
+    def _mgr(self):
+        mgr = _make_manager()
+        mgr.run_command.return_value = _run_ok("")
+        mgr.get_artifacts_path.return_value = Path("/tmp/eng/artifacts")
+        return mgr
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call,base_timeout,parse", [
+        (lambda m: tools.tool_chk_keys(m, "s", use_dictionary=False), 60, parsers.parse_chk_keys),
+        (lambda m: tools.tool_autopwn(m, "s", use_dictionary=False), 600, parsers.parse_autopwn),
+        (lambda m: tools.tool_iclass_chk(m, "s", use_dictionary=False), 120, parsers.parse_iclass_chk),
+        (lambda m: tools.tool_iclass_chk(m, "s", elite=True, use_dictionary=False), 120,
+         parsers.parse_iclass_chk),
+    ])
+    async def test_skips_configured_dictionary(self, configured, call, base_timeout, parse):
+        mgr = self._mgr()
+        result = await call(mgr)
+        assert " -f " not in mgr.run_command.call_args[0][1]
+        assert mgr.run_command.call_args.kwargs["timeout"] == base_timeout
+        # The client's own result, untouched apart from the skip being recorded.
+        assert result == {**parse(""), "dictionary": None}
+
+    @pytest.mark.asyncio
+    async def test_fast_mode_still_runs_when_dictionary_config_is_broken(self, tmp_path, monkeypatch):
+        import json
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"dictionaries": {"mifare": str(tmp_path / "gone.dic")}}))
+        monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+        mgr = self._mgr()
+        result = await tools.tool_chk_keys(mgr, "s", use_dictionary=False)
+        assert "error" not in result
+        mgr.run_command.assert_called_once()
+
+
+class TestTimeoutKeepsPartialKeys:
+    @pytest.mark.asyncio
+    async def test_autopwn_timeout_returns_keys_found_so_far(self, autopwn_partial_no_table_output):
+        mgr = _make_manager()
+        mgr.get_artifacts_path.return_value = Path("/tmp/eng/artifacts")
+        mgr.run_command.return_value = {
+            "success": False, "output": autopwn_partial_no_table_output,
+            "returncode": -1, "error": "timeout",
+        }
+        result = await tools.tool_autopwn(mgr, "s", use_dictionary=False)
+        assert "timed out" in result["error"]
+        assert result["partial"] is True
+        assert sorted(k["sector"] for k in result["keys"]) == [0, 2, 3]
+
+
+class TestHardnestedBudget:
+    @pytest.mark.asyncio
+    async def test_hardnested_timeout_covers_documented_duration(self):
+        # The tool description promises 5-30+ min of nonce collection and solving.
+        mgr = _make_manager()
+        mgr.run_command.return_value = _run_ok("")
+        await tools.tool_hardnested(mgr, "s", "FFFFFFFFFFFF", "A", 1, "A")
+        assert mgr.run_command.call_args.kwargs["timeout"] >= 1800

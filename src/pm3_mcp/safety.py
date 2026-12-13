@@ -18,6 +18,7 @@ class SafetyTier(Enum):
 
 
 _TOOL_TIERS: dict[str, SafetyTier] = {
+    "list_devices": SafetyTier.READ_ONLY,
     "hw_status": SafetyTier.READ_ONLY,
     "detect_tag": SafetyTier.READ_ONLY,
     "hf_info": SafetyTier.READ_ONLY,

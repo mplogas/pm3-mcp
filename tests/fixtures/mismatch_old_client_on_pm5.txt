@@ -1,0 +1,9 @@
+[=] Session log /home/user/.proxmark3/logs/log_20261213200119.txt
+[+] loaded `/home/user/.proxmark3/preferences.json`
+[+] execute command from commandline: hw version
+
+[+] Using UART port /dev/ttyACM0
+[!!] Capabilities structure version sent by Proxmark3 is not the same as the one used by the client!
+[!!] Please flash the Proxmark3 with the same version as the client.
+[!!] ERROR: cannot communicate with the Proxmark3
+

@@ -4,6 +4,8 @@ Output strings are captured from a real Proxmark3 (iceman fw) device.
 They are the ground truth for parser tests.
 """
 
+from pathlib import Path
+
 import pytest
 
 
@@ -652,3 +654,22 @@ def hw_status_no_trace_output():
 [#] Tracing
 [#]   tracing ................ 0
 [#]   traceLen ............... 0"""
+
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+def load_fixture(name: str) -> str:
+    """Return a captured pm3 client output from tests/fixtures/."""
+    return (FIXTURES_DIR / name).read_text()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_host_devices(tmp_path, monkeypatch):
+    """Keep tests away from the real pm3-mcp config and /dev/serial/by-id."""
+    monkeypatch.setenv("PM3_MCP_CONFIG", str(tmp_path / "absent-config.json"))
+    try:
+        from pm3_mcp import devices
+    except ImportError:
+        return
+    monkeypatch.setattr(devices, "SERIAL_BY_ID", tmp_path / "no-by-id")

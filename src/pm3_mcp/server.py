@@ -39,17 +39,50 @@ connection_manager = ConnectionManager(engagements_dir=ENGAGEMENTS_DIR)
 #   slow       -- 10 s-2 min, background-dispatch recommended
 #   very-slow  -- >2 min, background-dispatch effectively required
 
+# Areas where PM5 firmware fixes are still landing upstream (Iceman). Attached
+# to PM5 results so a firmware artifact is not mistaken for a tag property.
+_PM5_SNIFF_NOTE = (
+    "PM5 hf sniff sample handling is under active upstream repair (Iceman PR #3917). "
+    "Truncated or empty traces may be a firmware artifact."
+)
+_PM5_NESTED_NOTE = (
+    "PM5 weak-PRNG nested recovery is under active upstream repair (Iceman PR #3709). "
+    "A failed key recovery may be a firmware artifact; cross-check on a PM3."
+)
+PM5_NOTES: dict[str, str] = {
+    "sniff_start": _PM5_SNIFF_NOTE,
+    "sniff_stop": _PM5_SNIFF_NOTE,
+    "nested": _PM5_NESTED_NOTE,
+    "autopwn": _PM5_NESTED_NOTE,
+}
+
 TOOL_DEFINITIONS = [
+    Tool(
+        name="list_devices",
+        description=(
+            "List attached Proxmarks (PM3, PM5) with port, USB serial, model, firmware, "
+            "and the pm3 client that talks to each, or the reason none does. "
+            "[read-only] [Duration: fast (~1-2 s per Proxmark port).]"
+        ),
+        inputSchema={"type": "object", "properties": {}},
+    ),
     Tool(
         name="connect",
         description=(
-            "Connect to a Proxmark3 device and create an engagement folder. "
-            "Returns a session_id for subsequent calls. "
-            "[allowed-write] [Duration: fast (~1-2 s -- single pm3 handshake).]"
+            "Connect to a Proxmark3 or Proxmark5 and create an engagement folder. "
+            "Returns a session_id for subsequent calls. With several Proxmarks "
+            "attached, pass model or port; otherwise the call fails and lists them. "
+            "PM5 support is experimental: its results carry experimental=true. "
+            "[allowed-write] [Duration: fast (~1-2 s per Proxmark probed).]"
         ),
         inputSchema={
             "type": "object",
             "properties": {
+                "model": {
+                    "type": "string",
+                    "enum": ["pm3", "pm5"],
+                    "description": "Select the attached Proxmark by model.",
+                },
                 "port": {
                     "type": "string",
                     "description": "Serial port for the PM3 device (e.g. /dev/ttyACM0). "
@@ -216,10 +249,12 @@ TOOL_DEFINITIONS = [
         name="autopwn",
         description=(
             "Run 'hf mf autopwn' to automatically recover all MIFARE Classic keys. "
-            "Chains dictionary, darkside, nested, and hardnested attacks as needed. "
-            "Returns recovered keys and dump path. "
-            "[read-only] [Duration: very-slow (5-30+ min depending on card PRNG and "
-            "key diversity). Background-dispatch required.]"
+            "Chains dictionary, darkside, nested, and hardnested attacks as needed; the "
+            "dictionary stage uses the client's hardcoded keys plus the configured MIFARE "
+            "dictionary (if any). Returns recovered keys and dump path. "
+            "[read-only] [Duration: very-slow (timeout 10 min plus ~0.25 s per configured "
+            "dictionary key, ~20 min with the stock 2.5k-key file; a timeout returns the "
+            "keys found so far with partial=true). Background-dispatch required.]"
         ),
         inputSchema={
             "type": "object",
@@ -227,6 +262,13 @@ TOOL_DEFINITIONS = [
                 "session_id": {
                     "type": "string",
                     "description": "Session ID returned by connect",
+                },
+                "use_dictionary": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Include the configured MIFARE dictionary in the dictionary "
+                    "stage. False: built-in keys only, then straight to darkside, nested, "
+                    "hardnested or static nested. Use False on weak-PRNG cards.",
                 },
             },
             "required": ["session_id"],
@@ -328,10 +370,12 @@ TOOL_DEFINITIONS = [
     Tool(
         name="chk_keys",
         description=(
-            "Run 'hf mf chk' to test a list of keys against all sectors. "
+            "Run 'hf mf chk' to test the client's default keys, the configured MIFARE "
+            "dictionary (if any) and key_list against all sectors. "
             "Returns which keys authenticate to which sectors. "
-            "[read-only] [Duration: slow (~10-90 s depending on key list size -- "
-            "tests each key against each sector). Background-dispatch recommended.]"
+            "[read-only] [Duration: slow (~10-15 s with use_dictionary=false; with a "
+            "configured dictionary up to ~0.2 s per key when nothing matches, e.g. ~8 min "
+            "for the stock 2.5k-key file). Background-dispatch recommended.]"
         ),
         inputSchema={
             "type": "object",
@@ -343,8 +387,15 @@ TOOL_DEFINITIONS = [
                 "key_list": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "List of keys to test (12 hex chars each). "
-                    "Omit to use the built-in PM3 default dictionary.",
+                    "description": "Additional keys to test (12 hex chars each), on top "
+                    "of the client's hardcoded keys and, with use_dictionary, the configured "
+                    "MIFARE dictionary.",
+                },
+                "use_dictionary": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Include the configured MIFARE dictionary. False: built-in "
+                    "keys and key_list only (~10-15 s worst case), for quick triage",
                 },
             },
             "required": ["session_id"],
@@ -503,7 +554,9 @@ TOOL_DEFINITIONS = [
     Tool(
         name="iclass_chk",
         description=(
-            "Check iCLASS keys from built-in dictionary. "
+            "Check iCLASS keys from the stock dictionary, or the configured iCLASS "
+            "dictionary instead when one is set (elite checks use the stock elite "
+            "dictionary, or the configured iclass_elite one). "
             "[read-only] [Duration: slow (~20-90 s -- tests each dictionary key). "
             "Background-dispatch recommended.]"
         ),
@@ -513,6 +566,12 @@ TOOL_DEFINITIONS = [
                 "session_id": {"type": "string", "description": "Session ID returned by connect"},
                 "credit": {"type": "boolean", "default": False, "description": "Check as credit key"},
                 "elite": {"type": "boolean", "default": False, "description": "Apply elite key diversification"},
+                "use_dictionary": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Use the configured iclass / iclass_elite dictionary. "
+                    "False: the client's stock dictionary",
+                },
             },
             "required": ["session_id"],
         },
@@ -689,12 +748,16 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         arguments = {k: v for k, v in arguments.items() if k != "_confirmed"}
 
     try:
-        if name == "connect":
+        if name == "list_devices":
+            result = await tools.tool_list_devices(manager=connection_manager)
+
+        elif name == "connect":
             result = await tools.tool_connect(
                 manager=connection_manager,
                 port=arguments.get("port"),
                 engagement_name=arguments["engagement_name"],
                 engagement_path=arguments.get("engagement_path"),
+                model=arguments.get("model"),
             )
 
         elif name == "disconnect":
@@ -748,6 +811,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             result = await tools.tool_autopwn(
                 manager=connection_manager,
                 session_id=arguments["session_id"],
+                use_dictionary=arguments.get("use_dictionary", True),
             )
 
         elif name == "darkside":
@@ -781,6 +845,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 manager=connection_manager,
                 session_id=arguments["session_id"],
                 key_list=arguments.get("key_list"),
+                use_dictionary=arguments.get("use_dictionary", True),
             )
 
         elif name == "desfire_info":
@@ -850,6 +915,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 session_id=arguments["session_id"],
                 credit=arguments.get("credit", False),
                 elite=arguments.get("elite", False),
+                use_dictionary=arguments.get("use_dictionary", True),
             )
 
         elif name == "iclass_loclass":
@@ -917,7 +983,20 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         logger.error("tool=%s error=%s", name, exc)
         result = {"error": str(exc), "tool": name}
 
+    result = _annotate_pm5(name, arguments, result)
     return [TextContent(type="text", text=json.dumps(result, indent=2))]
+
+
+def _annotate_pm5(name: str, arguments: dict, result: dict) -> dict:
+    """Mark results from PM5 sessions experimental, adding a note where known fixes are pending."""
+    session_id = arguments.get("session_id")
+    session = connection_manager.get(session_id) if session_id else None
+    if not isinstance(result, dict) or not session or session.get("model") != "pm5":
+        return result
+    annotated = {**result, "experimental": True}
+    if name in PM5_NOTES:
+        annotated["pm5_note"] = PM5_NOTES[name]
+    return annotated
 
 
 async def main():

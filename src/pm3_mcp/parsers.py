@@ -200,6 +200,7 @@ def parse_hw_status(output: str) -> dict:
         dictionaries: dict[str, int] -- name -> key count
         standalone_mode: str -- installed standalone mode description
         transfer_speed_bps: int -- measured transfer speed in bytes/sec
+        power: dict | None -- PM5 power_save_idle and core_clock, None on PM3
     """
     result: dict = {
         "fpga_image": None,
@@ -208,10 +209,18 @@ def parse_hw_status(output: str) -> dict:
         "dictionaries": {},
         "standalone_mode": None,
         "transfer_speed_bps": None,
+        "power": None,
     }
 
     for line in output.splitlines():
         stripped = line.strip()
+
+        # PM5 only: "[#]   Power-save idle..... enabled", "[#]   Core clock.......... 288 MHz ..."
+        m = re.search(r"\[#\]\s+(Power-save idle|Core clock)\.+\s+(.+)", stripped)
+        if m:
+            key = "power_save_idle" if m.group(1) == "Power-save idle" else "core_clock"
+            result["power"] = {**(result["power"] or {}), key: m.group(2).strip()}
+            continue
 
         # FPGA image: "[#]   mode.................... fpga_pm3_lf.ncd image ..."
         m = re.search(r"\[#\]\s+mode\.+\s+(.+)", stripped)
@@ -252,6 +261,53 @@ def parse_hw_status(output: str) -> dict:
             continue
 
     return result
+
+
+def parse_hw_version(output: str) -> dict:
+    """Parse output from 'pm3 -c hw version'.
+
+    model is derived from the "[ ProxmarkN ]" banner ("pm3", "pm5"). All
+    values are None when the client could not talk to the device.
+    """
+    result: dict = {"model": None, "uc": None, "bootrom": None, "os": None, "client": None}
+    lines = output.splitlines()
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        m = re.fullmatch(r"\[ Proxmark(\d) \]", stripped)
+        if m:
+            result["model"] = f"pm{m.group(1)}"
+            continue
+        if stripped == "[ Client ]" and i + 1 < len(lines):
+            result["client"] = lines[i + 1].strip() or None
+            continue
+        m = re.match(r"Bootrom\.+\s+(.+)", stripped)
+        if m:
+            result["bootrom"] = m.group(1).strip()
+            continue
+        m = re.match(r"OS\.+\s+(.+)", stripped)
+        if m:
+            result["os"] = m.group(1).strip()
+            continue
+        m = re.match(r"--= uC:\s+(.+)", stripped)
+        if m:
+            result["uc"] = m.group(1).strip()
+    return result
+
+
+def parse_comm_error(output: str) -> str | None:
+    """Return the client's reason for failing to talk to the device, or None.
+
+    Prefers the capabilities-version line (client/firmware mismatch) over the
+    generic "cannot communicate" line.
+    """
+    generic = None
+    for line in output.splitlines():
+        text = re.sub(r"^\[!+\]\s*", "", line.strip())
+        if "Capabilities structure version" in text:
+            return text
+        if generic is None and "cannot communicate" in text:
+            generic = text
+    return generic
 
 
 def parse_hf_search(output: str) -> dict:
@@ -374,7 +430,8 @@ def parse_hf_14a_info(output: str) -> dict:
         atqa: str -- 4-char hex (e.g. "0004")
         sak: str -- 2-char hex (e.g. "08")
         possible_types: list[str]
-        prng: str or None (e.g. "weak", "hard", "static")
+        prng: str or None ("weak", "hard", "fail"; None when not printed, e.g. on
+              static-nonce cards, where the client skips PRNG detection)
         magic: str or None -- magic capabilities description
         raw: str
     """

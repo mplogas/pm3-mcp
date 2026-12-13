@@ -1,0 +1,42 @@
+[=] Session log /home/user/.proxmark3/logs/log_20261213200118.txt
+[+] loaded `/home/user/.proxmark3/preferences.json`
+[+] execute command from commandline: hw version
+
+[+] Using UART port /dev/ttyACM0
+[+] Communicating with PM3 over USB-CDC
+[+] Max frame size: 4064 bytes
+[+] Emulator memory: 8192 bytes
+[usb|script] pm5 --> hw version
+
+ [ Proxmark5 ]
+
+ [ Client ]
+  Iceman/HEAD/v4.23346-176-g23ce7229a-suspect 2026-12-13 20:34:00 fae086a73
+  Compiler.................. GCC 14.2.0
+  Platform.................. Linux / aarch64
+  Readline support.......... present
+  QT GUI support............ absent
+  Native BT support......... present
+  Python script support..... present ( 3.13.5 )
+  Python SWIG support....... present
+  Lua script support........ present ( 5.4.7 )
+  Lua SWIG support.......... present
+
+ [ Model ]
+  Firmware.................. PM5
+  External flash............ present
+
+ [ ARM ]
+  Bootrom.... Iceman/master/v4.21611-878-gc966a5475-suspect 2026-08-28 16:51:22 75902f28b
+  OS......... Iceman/master/v4.21611-1911-g23ce7229a-suspect 2026-10-18 13:15:17 ec35138f0
+  Compiler... GCC 15.3.1 20260627
+
+
+ [ Hardware ]
+  --= uC: AT32F437
+  --= Nonvolatile Program Memory Size: 1024 KB, Used: 346672 bytes (33%)
+  --= Processor Unique ID: 0x0102030405060708090A0B0C
+
+[!] ARM firmware does not match the source at the time the client was compiled
+[!] Make sure to flash a correct and up-to-date version
+

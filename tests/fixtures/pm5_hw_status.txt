@@ -1,0 +1,80 @@
+[=] Session log /home/user/.proxmark3/logs/log_20261213200118.txt
+[+] loaded `/home/user/.proxmark3/preferences.json`
+[+] execute command from commandline: hw status
+
+[+] Using UART port /dev/ttyACM0
+[+] Communicating with PM3 over USB-CDC
+[+] Max frame size: 4064 bytes
+[+] Emulator memory: 8192 bytes
+[usb|script] pm5 --> hw status
+[#] Memory
+[#]   BigBuf_size............. 433196
+[#]   Available memory........ 425068
+[#]   Emulator memory......... 8192 ( not allocated )
+[#] Tracing
+[#]   tracing ................ yes
+[#]   traceLen ............... 0
+[#] Current FPGA image
+[#]   mode.................... All-In-One
+[#] Flash memory
+[#]   Baudrate................ 24 MHz
+[#]   Init.................... ok
+[#]   Mfr ID / Dev ID......... EF / 14
+[#]   JEDEC Mfr ID / Dev ID... EF / 4015
+[#]   Memory size............. 2048 Kb ( 32 pages * 64k )
+[#]   Unique ID (be).......... 0x1122334455667788
+[#] LF Sampling config
+[#]   [q] divisor............. 95 ( 125.00 kHz )
+[#]   [b] bits per sample..... 8
+[#]   [d] decimation.......... 1
+[#]   [a] averaging........... yes
+[#]   [t] trigger threshold... 0
+[#]   [s] samples to skip..... 0 
+[#] 
+[#] LF T55XX config
+[#]            [r]               [a]   [b]   [c]   [d]   [e]   [f]   [g]
+[#]            mode            |start|write|write|write| read|write|write
+[#]                            | gap | gap |  0  |  1  | gap |  2  |  3
+[#] ---------------------------+-----+-----+-----+-----+-----+-----+------
+[#] fixed bit length (default) |  29 |  17 |  15 |  47 |  15 | n/a | n/a | 
+[#]     long leading reference |  29 |  17 |  15 |  47 |  15 | n/a | n/a | 
+[#]               leading zero |  29 |  17 |  15 |  40 |  15 | n/a | n/a | 
+[#]    1 of 4 coding reference |  29 |  17 |  15 |  31 |  15 |  47 |  63 | 
+[#] 
+[#] HF 14a config
+[#]   [a] Anticol override........... std    ( follow standard )
+[#]   [b] BCC override............... std    ( follow standard )
+[#]   [2] CL2 override............... std    ( follow standard )
+[#]   [3] CL3 override............... std    ( follow standard )
+[#]   [r] RATS override.............. std    ( follow standard )
+[#]   [m] Magsafe polling............ disabled
+[#]   [p] Polling loop annotation.... disabled
+[#] HF 14b config
+[#]   [p] Polling loop annotation.... disabled
+[#] Power
+[#]   Power-save idle..... enabled
+[#]   Core clock.......... 288 MHz active, 48 MHz idle ( PLL off, LDO 1.1 V )
+[#]   Uptime.............. 2047225 ms
+[#]   Idle at 48 MHz...... 99.7 % ( 12 downclocks )
+[#]   Halted in WFI....... 98.2 % ( 2046185 sleeps )
+[#] Transfer Speed
+[#]   Sending packets to client...
+[#]   Time elapsed................... 504ms
+[#]   Bytes transferred.............. 479552
+[#]   Frames sent.................... 118 ( 4076 bytes )
+[#]   Transfer Speed PM3 -> Client... 951492 bytes/s
+[#]   Frame rate..................... 234 frames/s
+[#] Various
+[#]   Max stack usage..... 21008 / 65528 bytes
+[#]   Debug log level..... 1 ( error )
+[#]   ToSendMax........... -1
+[#]   ToSend BUFFERSIZE... 8128
+[#] Installed StandAlone Mode
+[#]   LF HID26 standalone - aka SamyRun (Samy Kamkar)
+[#] Flash memory dictionary loaded
+[#]   Mifare... 0 keys - dict_mf.bin
+[#]   T55xx.... 0 keys - dict_t55xx.bin
+[#]   iClass... 0 keys - dict_iclass.bin
+[#]   UL-C..... 0 keys - dict_mfulc.bin
+[#]   UL-AES... 0 keys - dict_mfulaes.bin
+[#] 
