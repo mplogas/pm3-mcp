@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 from pathlib import Path
 
 from pm3_mcp.connection import ConnectionManager
-from pm3_mcp.devices import ConfigError, DeviceInfo, DeviceSelectionError
+from pm3_mcp.devices import ClientMismatchError, ConfigError, DeviceInfo, DeviceSelectionError
 from pm3_mcp import tools
 
 
@@ -1146,3 +1146,21 @@ class TestCommandInjectionPrevention:
         result = await tools.tool_iso15693_rdbl(mgr, "sess", -1)
         assert "error" in result
         mgr.run_command.assert_not_called()
+
+
+class TestClientMismatchSurfaces:
+    """A reflashed device must surface as an error, not as 'no tag' or 'no keys'."""
+
+    @pytest.mark.asyncio
+    async def test_detect_tag_reports_client_mismatch(self):
+        mgr = _make_manager()
+        mgr.run_command.side_effect = ClientMismatchError("Capabilities structure version ... reconnect")
+        result = await tools.tool_detect_tag(mgr, "s")
+        assert "Capabilities" in result["error"]
+
+    @pytest.mark.asyncio
+    async def test_sniff_start_reports_client_mismatch(self):
+        mgr = _make_manager()
+        mgr.run_sniff.side_effect = ClientMismatchError("Capabilities structure version ... reconnect")
+        result = await tools.tool_sniff_start(mgr, "s", "14a")
+        assert "Capabilities" in result["error"]

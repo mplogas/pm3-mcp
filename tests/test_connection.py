@@ -400,6 +400,18 @@ class TestProbe:
         assert info.model is None
         assert "Capabilities structure version" in info.error
 
+    def test_probe_keeps_capabilities_reason_over_later_failure(self, two_clients, engagements_dir):
+        a, b = two_clients["pm3"], two_clients["pm5"]
+
+        def run(cmd, **_kwargs):
+            if cmd[0] == a:
+                return _mismatch("mismatch_new_client_on_pm3.txt")
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=10)
+
+        with patch("pm3_mcp.connection.subprocess.run", side_effect=run):
+            info = ConnectionManager(engagements_dir).probe("/dev/ttyACM1", "SER3")
+        assert "Capabilities structure version" in info.error
+
     def test_cache_keyed_by_serial_survives_port_change(self, two_clients, engagements_dir):
         a, b = two_clients["pm3"], two_clients["pm5"]
         responses = {
@@ -438,7 +450,7 @@ class TestProbe:
 # TestConnectResolution: model/port selection and the per-session client
 # ---------------------------------------------------------------------------
 
-from pm3_mcp.devices import DeviceSelectionError  # noqa: E402
+from pm3_mcp.devices import ClientMismatchError, DeviceSelectionError  # noqa: E402
 
 
 @pytest.fixture
@@ -497,15 +509,38 @@ class TestConnectResolution:
         mgr.run_sniff(sid, "hf 14a sniff")
         assert mock_popen.call_args[0][0][0] == bench["pm5"]
 
-    def test_capabilities_error_drops_cache_and_reports(self, bench, engagements_dir):
+    def test_capabilities_error_raises_and_drops_cache(self, bench, engagements_dir):
         mgr = ConnectionManager(engagements_dir)
         sid = mgr.connect("t", model="pm5")
         bench["responses"][(bench["pm5"], "/dev/ttyACM0")] = _mismatch("mismatch_old_client_on_pm5.txt")
-        result = mgr.run_command(sid, "hf search")
-        assert result["success"] is False
-        assert "Capabilities structure version" in result["error"]
-        assert "reconnect" in result["error"]
+        with pytest.raises(ClientMismatchError, match="Capabilities structure version.*reconnect"):
+            mgr.run_command(sid, "hf search")
         assert "SER5" not in mgr._client_cache
+        log = Path(mgr.get(sid)["engagement_path"]) / "logs" / "pm3-commands.jsonl"
+        assert json.loads(log.read_text().splitlines()[-1])["command"] == "hf search"
+
+    @patch("pm3_mcp.connection.subprocess.Popen")
+    def test_sniff_capabilities_error_raises_and_drops_cache(self, mock_popen, bench, engagements_dir):
+        mgr = ConnectionManager(engagements_dir)
+        sid = mgr.connect("t", model="pm5")
+        bench["responses"][(bench["pm5"], "/dev/ttyACM0")] = _mismatch("mismatch_old_client_on_pm5.txt")
+        proc = MagicMock()
+        proc.poll.return_value = 1
+        proc.returncode = 1
+        proc.stdout.read.return_value = load_fixture("mismatch_old_client_on_pm5.txt").encode()
+        proc.stderr.read.return_value = b""
+        mock_popen.return_value = proc
+        with pytest.raises(ClientMismatchError):
+            mgr.run_sniff(sid, "hf 14a sniff")
+        assert "SER5" not in mgr._client_cache
+
+    def test_connect_explicit_non_proxmark_port_refused(self, bench, tmp_path, monkeypatch, engagements_dir):
+        by_id = tmp_path / "by-id-present"
+        by_id.mkdir()
+        monkeypatch.setattr("pm3_mcp.devices.SERIAL_BY_ID", by_id)
+        with pytest.raises(DeviceSelectionError, match="not a Proxmark"):
+            ConnectionManager(engagements_dir).connect("t", port="/dev/ttyACM7")
+        assert all(c[0][0][2] != "/dev/ttyACM7" for c in bench["run"].call_args_list)
 
     def test_engagement_config_records_hardware(self, bench, engagements_dir):
         mgr = ConnectionManager(engagements_dir)

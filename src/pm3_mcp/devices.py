@@ -51,6 +51,10 @@ class DeviceSelectionError(Exception):
         self.devices = devices
 
 
+class ClientMismatchError(RuntimeError):
+    """The session's pm3 client no longer matches the device firmware."""
+
+
 def _config_path() -> Path:
     return Path(os.environ.get(CONFIG_ENV, str(DEFAULT_CONFIG)))
 

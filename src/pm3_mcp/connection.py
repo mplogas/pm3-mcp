@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from pm3_mcp import devices, parsers
-from pm3_mcp.devices import DeviceInfo, DeviceSelectionError
+from pm3_mcp.devices import ClientMismatchError, DeviceInfo, DeviceSelectionError
 from pm3_mcp.parsers import strip_ansi
 
 log = logging.getLogger(__name__)
@@ -110,14 +110,16 @@ class ConnectionManager:
             self.forget(serial)
         if not clients:
             return DeviceInfo(port, serial, None, None, None, "pm3 client not found")
-        info = None
+        failures = []
         for client in clients:
             info = self._try_client(client, port, serial)
             if info.error is None:
                 if serial:
                     self._client_cache[serial] = (client, info.model, info.firmware)
                 return info
-        return info
+            failures.append(info)
+        # A capabilities mismatch names the real cause; prefer it over timeouts.
+        return next((f for f in failures if "Capabilities" in f.error), failures[-1])
 
     @staticmethod
     def _try_client(client: str, port: str, serial: str | None) -> DeviceInfo:
@@ -208,6 +210,11 @@ class ConnectionManager:
 
     def _select_device(self, port: str | None, model: str | None) -> DeviceInfo:
         if port is not None:
+            resolved = str(Path(port).resolve())
+            if devices.SERIAL_BY_ID.is_dir() and resolved not in devices.proxmark_ports():
+                raise DeviceSelectionError(
+                    f"{port} is not a Proxmark according to {devices.SERIAL_BY_ID}", self.list_devices()
+                )
             info = self.probe(port, devices.serial_for_port(port))
             if info.error is not None:
                 raise DeviceSelectionError(f"Proxmark on {port} is not usable: {info.error}", [info])
@@ -264,16 +271,25 @@ class ConnectionManager:
         """
         session = self._sessions[session_id]
         result = _run_raw(session["client"], session["port"], command, timeout=timeout, cwd=cwd)
-        if not result["success"]:
-            reason = parsers.parse_comm_error(result.get("output", ""))
-            if reason and "Capabilities structure version" in reason:
-                self.forget(session["serial"])
-                result["error"] = (
-                    f"{reason}. Client/firmware mismatch, the device was likely "
-                    "reflashed: reconnect to re-probe."
-                )
         self._log_command(session_id, command, result)
+        self._raise_on_mismatch(session, result)
         return result
+
+    def _raise_on_mismatch(self, session: dict[str, Any], result: dict[str, Any]) -> None:
+        """Raise ClientMismatchError if the session client no longer fits the firmware.
+
+        Raising (rather than returning an error field) guarantees tools cannot
+        parse the mismatch output as "no tag" or "no keys".
+        """
+        if result["success"]:
+            return
+        reason = parsers.parse_comm_error(result.get("output", ""))
+        if reason and "Capabilities structure version" in reason:
+            self.forget(session["serial"])
+            raise ClientMismatchError(
+                f"{reason}. Client/firmware mismatch, the device was likely "
+                "reflashed: reconnect to re-probe."
+            )
 
     # Hard cap on sniff duration. The user presses the PM3 button to stop,
     # but if they wander off or forget, the poll loop would never exit.
@@ -339,6 +355,7 @@ class ConnectionManager:
                 "Press the PM3 button to stop the sniff, then call sniff_stop."
             )
         self._log_command(session_id, command, result)
+        self._raise_on_mismatch(session, result)
         return result
 
     def get_artifacts_path(self, session_id: str) -> Path | None:

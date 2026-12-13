@@ -21,7 +21,7 @@ from typing import Any
 from pm3_mcp import parsers
 from pm3_mcp.parsers import sector_to_trailer
 from pm3_mcp.connection import ConnectionManager
-from pm3_mcp.devices import ConfigError, DeviceSelectionError
+from pm3_mcp.devices import ClientMismatchError, ConfigError, DeviceSelectionError
 
 log = logging.getLogger(__name__)
 
@@ -1036,6 +1036,8 @@ async def tool_sniff_start(
         result = manager.run_sniff(session_id, command)
     except KeyError:
         return {"error": f"session not found: {session_id}"}
+    except ClientMismatchError as exc:
+        return {"error": str(exc)}
 
     return {
         "success": result.get("success", False),
