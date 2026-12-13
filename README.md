@@ -80,7 +80,13 @@ Paths must be absolute, end in `.dic` (the client appends `.dic` to anything els
 
 Large dictionaries are slow on the Proxmark itself: with no matching key, a PM3 needed about 0.19 s per key on a 1K card (2506 keys: 479 s with `hf mf chk`, 453 s with `hf mf fchk`). `chk_keys`, `autopwn` and `iclass_chk` extend their timeouts by 0.25 s per dictionary key.
 
-All three tools take `use_dictionary` (default `true`). With `false` they skip the configured file without reading it: built-in keys only (plus `key_list` for `chk_keys`), about 10-15 s worst case, base timeouts, and `"dictionary": null` in the result. Use it for quick triage, and for `autopwn` on weak-PRNG cards, where darkside and nested beat thousands of dictionary attempts. Every result from these tools carries `dictionary`: the file used, or `null` for built-in keys only.
+All three tools take `use_dictionary` (default `true`). With `false` they skip the configured file without reading the config:
+
+- `chk_keys`: built-in keys plus `key_list` only, about 10-15 s worst case, 60 s timeout.
+- `autopwn`: the dictionary stage uses built-in keys only (seconds), then darkside, nested, hardnested or static nested as usual, 600 s timeout. Use it on weak-PRNG cards, where those attacks beat thousands of dictionary attempts.
+- `iclass_chk`: the client's stock `iclass_default_keys.dic` (29 keys) or, with `elite`, `iclass_elite_keys.dic` (729 keys). iCLASS has no hardcoded list, so "skip" means "stock file", not "built-in keys".
+
+Every result of a client run from these tools carries `dictionary`: the configured file passed with `-f`, or `null` when none was passed. Errors raised before the client runs (bad config, unknown session, invalid `key_list`) do not. A timeout returns the keys found before the deadline with `"partial": true` and an `error`; the remaining sectors are unknown, not resistant.
 
 ### Proxmark5 status
 

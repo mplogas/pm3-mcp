@@ -430,7 +430,8 @@ def parse_hf_14a_info(output: str) -> dict:
         atqa: str -- 4-char hex (e.g. "0004")
         sak: str -- 2-char hex (e.g. "08")
         possible_types: list[str]
-        prng: str or None (e.g. "weak", "hard", "static")
+        prng: str or None ("weak", "hard", "fail"; None when not printed, e.g. on
+              static-nonce cards, where the client skips PRNG detection)
         magic: str or None -- magic capabilities description
         raw: str
     """

@@ -169,3 +169,11 @@ def test_key_tools_offer_use_dictionary(tool):
 async def test_dispatch_forwards_use_dictionary(tool):
     await server.call_tool(tool, {"session_id": "t", "use_dictionary": False})
     assert getattr(tools, f"tool_{tool}").call_args.kwargs["use_dictionary"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["chk_keys", "autopwn", "iclass_chk"])
+async def test_dispatch_defaults_use_dictionary_to_true(tool):
+    # A regression to .get("use_dictionary") would pass None and make fast mode the default.
+    await server.call_tool(tool, {"session_id": "t"})
+    assert getattr(tools, f"tool_{tool}").call_args.kwargs["use_dictionary"] is True

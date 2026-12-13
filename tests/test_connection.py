@@ -588,3 +588,14 @@ class TestClientFileIsolation:
         assert "--incognito" in argv
         assert kwargs["cwd"] == artifacts
         assert kwargs["env"]["HOME"] == artifacts
+
+
+class TestTimeoutKeepsPartialOutput:
+    def test_timeout_returns_what_the_client_printed(self):
+        from pm3_mcp.connection import _run_raw
+        exc = subprocess.TimeoutExpired(cmd="pm3", timeout=30, output=b"[+] Target sector   0 key type A\n", stderr=b"")
+        with patch("pm3_mcp.connection.subprocess.run", side_effect=exc):
+            result = _run_raw("/usr/bin/pm3", "/dev/ttyACM0", "hf mf autopwn", timeout=30)
+        assert result["error"] == "timeout"
+        assert result["success"] is False
+        assert "Target sector   0" in result["output"]

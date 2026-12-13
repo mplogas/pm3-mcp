@@ -351,7 +351,8 @@ async def tool_autopwn(
 ) -> dict[str, Any]:
     """Run 'hf mf autopwn' and dump all sector keys to the engagement artifacts directory.
 
-    Uses a 300-second timeout. Returns parsed autopwn result or {"error": ...}.
+    Timeout: 600 s plus the configured dictionary allowance. Returns parsed
+    autopwn result or {"error": ...}; a timeout returns the keys found so far.
     """
     artifacts_path = manager.get_artifacts_path(session_id)
     if artifacts_path is None:
@@ -471,7 +472,7 @@ async def tool_hardnested(
     )
 
     try:
-        result = manager.run_command(session_id, command, timeout=120)
+        result = manager.run_command(session_id, command, timeout=1800)
     except KeyError:
         return {"error": f"session not found: {session_id}"}
     except Exception as exc:
@@ -511,11 +512,9 @@ _DICTIONARY_LOADED = re.compile(r"Loaded\s+(\d+)\s+keys from dictionary file")
 def _key_run_error(result: dict[str, Any], dictionary: str | None) -> str | None:
     """Reason a key-check run produced no trustworthy result, else None.
 
-    Without this, a timeout or a dictionary the client could not load parses
-    as "no keys found".
+    Without this, a dictionary the client could not load parses as "no keys
+    found".
     """
-    if result.get("error") == "timeout":
-        return "pm3 client timed out before the key check finished; no result"
     if dictionary:
         loaded = _DICTIONARY_LOADED.search(result.get("output", ""))
         if loaded is None or int(loaded.group(1)) == 0:
@@ -526,8 +525,17 @@ def _key_run_error(result: dict[str, Any], dictionary: str | None) -> str | None
 def _key_result(result: dict[str, Any], dictionary: str | None, parse) -> dict[str, Any]:
     """Parse a key-check run, or return why it cannot be trusted.
 
-    Always records the dictionary used (None: built-in keys only).
+    A timeout returns the keys parsed so far with partial=True. Records the
+    dictionary passed with -f (None: none passed).
     """
+    if result.get("error") == "timeout":
+        # Keys found before the deadline are real; keep them, flag the rest as unknown.
+        return {
+            **parse(result.get("output", "")),
+            "error": "pm3 client timed out before the key check finished; results are partial",
+            "partial": True,
+            "dictionary": dictionary,
+        }
     error = _key_run_error(result, dictionary)
     parsed = {"error": error} if error else parse(result.get("output", ""))
     return {**parsed, "dictionary": dictionary}

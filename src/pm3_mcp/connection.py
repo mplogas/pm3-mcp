@@ -93,8 +93,15 @@ def _run_raw(
             "output": output,
             "returncode": proc.returncode,
         }
-    except subprocess.TimeoutExpired:
-        return {"success": False, "output": "", "returncode": -1, "error": "timeout"}
+    except subprocess.TimeoutExpired as exc:
+        # subprocess.run kills the client and attaches what it printed so far;
+        # keep it so long attacks report the keys found before the deadline.
+        partial = "".join(
+            part.decode("utf-8", errors="replace") if isinstance(part, bytes) else part
+            for part in (exc.stdout, exc.stderr)
+            if part
+        )
+        return {"success": False, "output": strip_ansi(partial), "returncode": -1, "error": "timeout"}
 
 
 class ConnectionManager:

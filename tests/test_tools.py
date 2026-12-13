@@ -654,16 +654,6 @@ class TestHardnested:
         assert result["key"] == "4D57414C5648"
 
     @pytest.mark.asyncio
-    async def test_hardnested_timeout_120(self, hardnested_success_output):
-        mgr = _make_manager()
-        mgr.run_command.return_value = _run_ok(hardnested_success_output)
-
-        await tools.tool_hardnested(mgr, "abc12345", "FFFFFFFFFFFF", "A", 1, "A")
-
-        kwargs = mgr.run_command.call_args[1]
-        assert kwargs.get("timeout") == 120
-
-    @pytest.mark.asyncio
     async def test_hardnested_nonexistent_session(self):
         mgr = _make_manager()
         mgr.run_command.side_effect = KeyError("abc12345")
@@ -1367,3 +1357,28 @@ class TestFastModeSkipsDictionary:
         result = await tools.tool_chk_keys(mgr, "s", use_dictionary=False)
         assert "error" not in result
         mgr.run_command.assert_called_once()
+
+
+class TestTimeoutKeepsPartialKeys:
+    @pytest.mark.asyncio
+    async def test_autopwn_timeout_returns_keys_found_so_far(self, autopwn_partial_no_table_output):
+        mgr = _make_manager()
+        mgr.get_artifacts_path.return_value = Path("/tmp/eng/artifacts")
+        mgr.run_command.return_value = {
+            "success": False, "output": autopwn_partial_no_table_output,
+            "returncode": -1, "error": "timeout",
+        }
+        result = await tools.tool_autopwn(mgr, "s", use_dictionary=False)
+        assert "timed out" in result["error"]
+        assert result["partial"] is True
+        assert sorted(k["sector"] for k in result["keys"]) == [0, 2, 3]
+
+
+class TestHardnestedBudget:
+    @pytest.mark.asyncio
+    async def test_hardnested_timeout_covers_documented_duration(self):
+        # The tool description promises 5-30+ min of nonce collection and solving.
+        mgr = _make_manager()
+        mgr.run_command.return_value = _run_ok("")
+        await tools.tool_hardnested(mgr, "s", "FFFFFFFFFFFF", "A", 1, "A")
+        assert mgr.run_command.call_args.kwargs["timeout"] >= 1800

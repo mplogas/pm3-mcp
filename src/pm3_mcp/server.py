@@ -252,9 +252,9 @@ TOOL_DEFINITIONS = [
             "Chains dictionary, darkside, nested, and hardnested attacks as needed; the "
             "dictionary stage uses the client's hardcoded keys plus the configured MIFARE "
             "dictionary (if any). Returns recovered keys and dump path. "
-            "[read-only] [Duration: very-slow (5-30+ min depending on card PRNG and "
-            "key diversity; a configured dictionary adds up to ~0.2 s per key when nothing "
-            "matches). Background-dispatch required.]"
+            "[read-only] [Duration: very-slow (timeout 10 min plus ~0.25 s per configured "
+            "dictionary key, ~20 min with the stock 2.5k-key file; a timeout returns the "
+            "keys found so far with partial=true). Background-dispatch required.]"
         ),
         inputSchema={
             "type": "object",
@@ -267,8 +267,8 @@ TOOL_DEFINITIONS = [
                     "type": "boolean",
                     "default": True,
                     "description": "Include the configured MIFARE dictionary in the dictionary "
-                    "stage. False: built-in keys only, then straight to darkside/nested/"
-                    "hardnested. Use False on weak-PRNG cards.",
+                    "stage. False: built-in keys only, then straight to darkside, nested, "
+                    "hardnested or static nested. Use False on weak-PRNG cards.",
                 },
             },
             "required": ["session_id"],
@@ -388,7 +388,8 @@ TOOL_DEFINITIONS = [
                     "type": "array",
                     "items": {"type": "string"},
                     "description": "Additional keys to test (12 hex chars each), on top "
-                    "of the client's hardcoded keys and the configured MIFARE dictionary.",
+                    "of the client's hardcoded keys and, with use_dictionary, the configured "
+                    "MIFARE dictionary.",
                 },
                 "use_dictionary": {
                     "type": "boolean",
