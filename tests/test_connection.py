@@ -96,17 +96,17 @@ class TestConnect:
 
     @patch("pm3_mcp.connection.Path.is_file", return_value=False)
     @patch("pm3_mcp.connection.shutil.which", return_value=None)
-    def test_pm3_not_on_path_returns_none(self, _which, _is_file, engagements_dir):
+    def test_pm3_not_on_path_raises(self, _which, _is_file, engagements_dir):
         mgr = ConnectionManager(engagements_dir)
-        sid = mgr.connect("test", port="/dev/ttyACM0")
-        assert sid is None
+        with pytest.raises(DeviceSelectionError, match="pm3 client not found"):
+            mgr.connect("test", port="/dev/ttyACM0")
 
     @patch("pm3_mcp.connection.subprocess.run", return_value=_hw_status_failure())
     @patch("pm3_mcp.connection.shutil.which", return_value="/usr/bin/pm3")
-    def test_pm3_not_responding_returns_none(self, _which, _run, engagements_dir):
+    def test_pm3_not_responding_raises(self, _which, _run, engagements_dir):
         mgr = ConnectionManager(engagements_dir)
-        sid = mgr.connect("test", port="/dev/ttyACM0")
-        assert sid is None
+        with pytest.raises(DeviceSelectionError):
+            mgr.connect("test", port="/dev/ttyACM0")
 
 
 # ---------------------------------------------------------------------------
@@ -432,3 +432,84 @@ class TestProbe:
             ("/dev/ttyACM0", "SER5", "pm5"),
             ("/dev/ttyACM1", "SER3", "pm3"),
         ]
+
+
+# ---------------------------------------------------------------------------
+# TestConnectResolution: model/port selection and the per-session client
+# ---------------------------------------------------------------------------
+
+from pm3_mcp.devices import DeviceSelectionError  # noqa: E402
+
+
+@pytest.fixture
+def bench(two_clients):
+    """PM5 on ttyACM0, PM3 on ttyACM1, each answering only its own client."""
+    a, b = two_clients["pm3"], two_clients["pm5"]
+    responses = {
+        (a, "/dev/ttyACM0"): _mismatch("mismatch_old_client_on_pm5.txt"),
+        (b, "/dev/ttyACM0"): _ok("pm5_hw_version.txt"),
+        (a, "/dev/ttyACM1"): _ok("pm3_hw_version.txt"),
+        (b, "/dev/ttyACM1"): _mismatch("mismatch_new_client_on_pm3.txt"),
+    }
+    ports = {"/dev/ttyACM0": "SER5", "/dev/ttyACM1": "SER3"}
+    with patch("pm3_mcp.devices.proxmark_ports", return_value=ports), \
+         patch("pm3_mcp.connection.subprocess.run", side_effect=_bench(responses)) as run:
+        yield {"run": run, "responses": responses, "pm3": a, "pm5": b}
+
+
+class TestConnectResolution:
+    def test_connect_two_devices_no_selector_raises_with_list(self, bench, engagements_dir):
+        with pytest.raises(DeviceSelectionError) as exc:
+            ConnectionManager(engagements_dir).connect("t")
+        assert len(exc.value.devices) == 2
+        assert "model" in str(exc.value) and "port" in str(exc.value)
+
+    def test_connect_model_selects_pm5(self, bench, engagements_dir):
+        mgr = ConnectionManager(engagements_dir)
+        sid = mgr.connect("t", model="pm5")
+        session = mgr.get(sid)
+        assert (session["model"], session["port"], session["serial"]) == ("pm5", "/dev/ttyACM0", "SER5")
+
+    def test_connect_port_model_conflict_raises(self, bench, engagements_dir):
+        with pytest.raises(DeviceSelectionError, match="pm3"):
+            ConnectionManager(engagements_dir).connect("t", port="/dev/ttyACM1", model="pm5")
+
+    def test_connect_no_working_device_raises_with_reason(self, bench, engagements_dir):
+        bench["responses"][(bench["pm5"], "/dev/ttyACM0")] = _mismatch("mismatch_old_client_on_pm5.txt")
+        bench["responses"][(bench["pm3"], "/dev/ttyACM1")] = _mismatch("mismatch_new_client_on_pm3.txt")
+        with pytest.raises(DeviceSelectionError, match="Capabilities structure version"):
+            ConnectionManager(engagements_dir).connect("t")
+
+    @patch("pm3_mcp.connection.subprocess.Popen")
+    def test_session_commands_use_session_client(self, mock_popen, bench, engagements_dir):
+        mgr = ConnectionManager(engagements_dir)
+        sid = mgr.connect("t", model="pm5")
+        bench["responses"][(bench["pm5"], "/dev/ttyACM0")] = _make_completed_process(stdout="ok")
+        mgr.run_command(sid, "hf search")
+        assert bench["run"].call_args[0][0][0] == bench["pm5"]
+
+        proc = MagicMock()
+        proc.poll.return_value = 0
+        proc.returncode = 0
+        proc.stdout.read.return_value = b""
+        proc.stderr.read.return_value = b""
+        mock_popen.return_value = proc
+        mgr.run_sniff(sid, "hf 14a sniff")
+        assert mock_popen.call_args[0][0][0] == bench["pm5"]
+
+    def test_capabilities_error_drops_cache_and_reports(self, bench, engagements_dir):
+        mgr = ConnectionManager(engagements_dir)
+        sid = mgr.connect("t", model="pm5")
+        bench["responses"][(bench["pm5"], "/dev/ttyACM0")] = _mismatch("mismatch_old_client_on_pm5.txt")
+        result = mgr.run_command(sid, "hf search")
+        assert result["success"] is False
+        assert "Capabilities structure version" in result["error"]
+        assert "reconnect" in result["error"]
+        assert "SER5" not in mgr._client_cache
+
+    def test_engagement_config_records_hardware(self, bench, engagements_dir):
+        mgr = ConnectionManager(engagements_dir)
+        sid = mgr.connect("t", model="pm5")
+        cfg = json.loads((Path(mgr.get(sid)["engagement_path"]) / "config.json").read_text())
+        assert (cfg["model"], cfg["serial"]) == ("pm5", "SER5")
+        assert cfg["firmware"]["os"].startswith("Iceman/master/v4.21611-1911-g23ce7229a")

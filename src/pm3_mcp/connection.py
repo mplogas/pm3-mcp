@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from pm3_mcp import devices, parsers
-from pm3_mcp.devices import DeviceInfo
+from pm3_mcp.devices import DeviceInfo, DeviceSelectionError
 from pm3_mcp.parsers import strip_ansi
 
 log = logging.getLogger(__name__)
@@ -148,28 +148,16 @@ class ConnectionManager:
         engagement_name: str,
         port: str | None = None,
         engagement_path: str | None = None,
-    ) -> str | None:
-        """Connect to a PM3 device, create engagement folder.
+        model: str | None = None,
+    ) -> str:
+        """Connect to a Proxmark, create the engagement folder, return session_id.
 
-        If port is None, auto-detect by scanning /dev/ttyACM* and running
-        hw status on each. Returns session_id or None on failure.
+        Selection: an explicit port wins (and must match model if both are
+        given); otherwise the single attached device matching model is used.
+        Raises DeviceSelectionError when no single usable device matches.
         """
-        if _find_pm3() is None:
-            log.error("pm3 binary not found")
-            return None
-
-        if port is None:
-            found = [d for d in self.list_devices() if d.error is None]
-            if not found:
-                log.error("No PM3 device detected")
-                return None
-            port = found[0].port
-
-        info = self.probe(port, devices.serial_for_port(port))
-        if info.error is not None:
-            log.error("PM3 not responding on %s: %s", port, info.error)
-            return None
-
+        info = self._select_device(port, model)
+        port = info.port
         sanitized = _sanitize_name(engagement_name)
         timestamp = datetime.now().strftime("%d-%m-%Y-%H-%M")
 
@@ -200,6 +188,9 @@ class ConnectionManager:
             "port": port,
             "date": timestamp,
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "model": info.model,
+            "serial": info.serial,
+            "firmware": info.firmware,
         }
         config_path = engagement_path / "config.json"
         config_path.write_text(json.dumps(config, indent=2) + "\n")
@@ -207,9 +198,36 @@ class ConnectionManager:
         self._sessions[session_id] = {
             "port": port,
             "engagement_path": engagement_path,
+            "client": info.client,
+            "model": info.model,
+            "serial": info.serial,
+            "firmware": info.firmware,
         }
         log.info("Session %s on %s -> %s", session_id, port, engagement_path)
         return session_id
+
+    def _select_device(self, port: str | None, model: str | None) -> DeviceInfo:
+        if port is not None:
+            info = self.probe(port, devices.serial_for_port(port))
+            if info.error is not None:
+                raise DeviceSelectionError(f"Proxmark on {port} is not usable: {info.error}", [info])
+            if model is not None and info.model != model:
+                raise DeviceSelectionError(f"{port} is a {info.model}, not a {model}", [info])
+            return info
+
+        found = self.list_devices()
+        usable = [d for d in found if d.error is None and (model is None or d.model == model)]
+        if len(usable) == 1:
+            return usable[0]
+        if usable:
+            raise DeviceSelectionError(
+                "multiple Proxmarks attached; pass model or port to select one", found
+            )
+        wanted = f" of model {model}" if model else ""
+        reasons = "; ".join(f"{d.port}: {d.error or d.model}" for d in found)
+        raise DeviceSelectionError(
+            f"no usable Proxmark{wanted} ({reasons or 'none attached'})", found
+        )
 
     def disconnect(self, session_id: str) -> None:
         """Remove session from tracking. Raises KeyError if not found."""
@@ -224,6 +242,10 @@ class ConnectionManager:
         return {
             "port": session["port"],
             "engagement_path": str(session["engagement_path"]),
+            "model": session["model"],
+            "serial": session["serial"],
+            "client": session["client"],
+            "firmware": session["firmware"],
         }
 
     def run_command(
@@ -241,8 +263,15 @@ class ConnectionManager:
         artifacts/ path for commands that produce files.
         """
         session = self._sessions[session_id]
-        port = session["port"]
-        result = _run_raw(_find_pm3(), port, command, timeout=timeout, cwd=cwd)
+        result = _run_raw(session["client"], session["port"], command, timeout=timeout, cwd=cwd)
+        if not result["success"]:
+            reason = parsers.parse_comm_error(result.get("output", ""))
+            if reason and "Capabilities structure version" in reason:
+                self.forget(session["serial"])
+                result["error"] = (
+                    f"{reason}. Client/firmware mismatch, the device was likely "
+                    "reflashed: reconnect to re-probe."
+                )
         self._log_command(session_id, command, result)
         return result
 
@@ -272,9 +301,7 @@ class ConnectionManager:
         port = session["port"]
         artifacts = session["engagement_path"] / "artifacts"
 
-        pm3_bin = _find_pm3()
-        if pm3_bin is None:
-            return {"success": False, "output": "", "returncode": -1, "error": "pm3 not found"}
+        pm3_bin = session["client"]
 
         # Flush stale trace data before starting the sniff
         stale_path = str(artifacts / "trace-stale.pm3")
