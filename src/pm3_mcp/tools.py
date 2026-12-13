@@ -347,6 +347,7 @@ async def tool_dump_tag(
 async def tool_autopwn(
     manager: ConnectionManager,
     session_id: str,
+    use_dictionary: bool = True,
 ) -> dict[str, Any]:
     """Run 'hf mf autopwn' and dump all sector keys to the engagement artifacts directory.
 
@@ -360,7 +361,7 @@ async def tool_autopwn(
     # default save path, which is the session's artifacts/ (HOME is pinned
     # there). -f is dictionary input, not an output path.
     try:
-        command, dictionary = _with_dictionary("hf mf autopwn", "mifare")
+        command, dictionary = _with_dictionary("hf mf autopwn", "mifare", use_dictionary)
     except ConfigError as exc:
         return {"error": str(exc)}
 
@@ -480,8 +481,14 @@ async def tool_hardnested(
     return parsers.parse_hardnested(result.get("output", ""))
 
 
-def _with_dictionary(command: str, family: str) -> tuple[str, str | None]:
-    """Append the configured dictionary for family as -f. Raises ConfigError."""
+def _with_dictionary(command: str, family: str, use: bool = True) -> tuple[str, str | None]:
+    """Append the configured dictionary for family as -f. Raises ConfigError.
+
+    With use=False the config is not read at all, so a broken dictionaries
+    section cannot block a quick built-in-keys check.
+    """
+    if not use:
+        return command, None
     dictionary = devices.load_dictionaries().get(family)
     return (f"{command} -f {dictionary}" if dictionary else command), dictionary
 
@@ -517,16 +524,20 @@ def _key_run_error(result: dict[str, Any], dictionary: str | None) -> str | None
 
 
 def _key_result(result: dict[str, Any], dictionary: str | None, parse) -> dict[str, Any]:
-    """Parse a key-check run, or return why it cannot be trusted. Records the dictionary used."""
+    """Parse a key-check run, or return why it cannot be trusted.
+
+    Always records the dictionary used (None: built-in keys only).
+    """
     error = _key_run_error(result, dictionary)
     parsed = {"error": error} if error else parse(result.get("output", ""))
-    return {**parsed, "dictionary": dictionary} if dictionary else parsed
+    return {**parsed, "dictionary": dictionary}
 
 
 async def tool_chk_keys(
     manager: ConnectionManager,
     session_id: str,
     key_list: list[str] | None = None,
+    use_dictionary: bool = True,
 ) -> dict[str, Any]:
     """Run 'hf mf chk --1k' to check default and provided keys against all sectors.
 
@@ -545,7 +556,7 @@ async def tool_chk_keys(
         for key in key_list:
             command += f" -k {key}"
     try:
-        command, dictionary = _with_dictionary(command, "mifare")
+        command, dictionary = _with_dictionary(command, "mifare", use_dictionary)
     except ConfigError as exc:
         return {"error": str(exc)}
 
@@ -803,6 +814,7 @@ async def tool_iclass_chk(
     session_id: str,
     credit: bool = False,
     elite: bool = False,
+    use_dictionary: bool = True,
 ) -> dict[str, Any]:
     """Run 'hf iclass chk' against the stock dictionary, or the configured one.
 
@@ -815,7 +827,8 @@ async def tool_iclass_chk(
     if elite:
         command += " --elite"
     try:
-        command, dictionary = _with_dictionary(command, "iclass_elite" if elite else "iclass")
+        family = "iclass_elite" if elite else "iclass"
+        command, dictionary = _with_dictionary(command, family, use_dictionary)
     except ConfigError as exc:
         return {"error": str(exc)}
 

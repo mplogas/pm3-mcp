@@ -24,7 +24,7 @@ TOOL_ARGS = {
     "lf_info": {"session_id": "t"},
     "read_block": {"session_id": "t", "block_num": 0},
     "dump_tag": {"session_id": "t", "tag_type": "mf1k"},
-    "autopwn": {"session_id": "t"},
+    "autopwn": {"session_id": "t", "use_dictionary": False},
     "darkside": {"session_id": "t"},
     "nested": {
         "session_id": "t",
@@ -36,7 +36,7 @@ TOOL_ARGS = {
         "known_key": "FFFFFFFFFFFF",
         "target_sector": 1,
     },
-    "chk_keys": {"session_id": "t"},
+    "chk_keys": {"session_id": "t", "use_dictionary": False},
     "desfire_info": {"session_id": "t"},
     "desfire_apps": {"session_id": "t"},
     "desfire_files": {"session_id": "t", "aid": "000357"},
@@ -46,7 +46,7 @@ TOOL_ARGS = {
     "iso15693_rdbl": {"session_id": "t", "block_num": 0},
     "iclass_dump": {"session_id": "t"},
     "iso15693_dump": {"session_id": "t"},
-    "iclass_chk": {"session_id": "t"},
+    "iclass_chk": {"session_id": "t", "use_dictionary": False},
     "iclass_loclass": {"session_id": "t"},
     "mf_wrbl": {
         "session_id": "t",
@@ -155,3 +155,17 @@ class TestAnnotatePm5:
 
     def test_no_session_argument_unchanged(self):
         assert server._annotate_pm5("list_devices", {}, {"devices": []}) == {"devices": []}
+
+
+@pytest.mark.parametrize("tool", ["chk_keys", "autopwn", "iclass_chk"])
+def test_key_tools_offer_use_dictionary(tool):
+    definition = next(t for t in server.TOOL_DEFINITIONS if t.name == tool)
+    prop = definition.inputSchema["properties"]["use_dictionary"]
+    assert prop["type"] == "boolean" and prop["default"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["chk_keys", "autopwn", "iclass_chk"])
+async def test_dispatch_forwards_use_dictionary(tool):
+    await server.call_tool(tool, {"session_id": "t", "use_dictionary": False})
+    assert getattr(tools, f"tool_{tool}").call_args.kwargs["use_dictionary"] is False

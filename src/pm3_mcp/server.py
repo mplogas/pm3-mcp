@@ -253,7 +253,8 @@ TOOL_DEFINITIONS = [
             "dictionary stage uses the client's hardcoded keys plus the configured MIFARE "
             "dictionary (if any). Returns recovered keys and dump path. "
             "[read-only] [Duration: very-slow (5-30+ min depending on card PRNG and "
-            "key diversity). Background-dispatch required.]"
+            "key diversity; a configured dictionary adds up to ~0.2 s per key when nothing "
+            "matches). Background-dispatch required.]"
         ),
         inputSchema={
             "type": "object",
@@ -261,6 +262,13 @@ TOOL_DEFINITIONS = [
                 "session_id": {
                     "type": "string",
                     "description": "Session ID returned by connect",
+                },
+                "use_dictionary": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Include the configured MIFARE dictionary in the dictionary "
+                    "stage. False: built-in keys only, then straight to darkside/nested/"
+                    "hardnested. Use False on weak-PRNG cards.",
                 },
             },
             "required": ["session_id"],
@@ -365,7 +373,7 @@ TOOL_DEFINITIONS = [
             "Run 'hf mf chk' to test the client's default keys, the configured MIFARE "
             "dictionary (if any) and key_list against all sectors. "
             "Returns which keys authenticate to which sectors. "
-            "[read-only] [Duration: slow (~10-90 s with the hardcoded keys only; with a "
+            "[read-only] [Duration: slow (~10-15 s with use_dictionary=false; with a "
             "configured dictionary up to ~0.2 s per key when nothing matches, e.g. ~8 min "
             "for the stock 2.5k-key file). Background-dispatch recommended.]"
         ),
@@ -381,6 +389,12 @@ TOOL_DEFINITIONS = [
                     "items": {"type": "string"},
                     "description": "Additional keys to test (12 hex chars each), on top "
                     "of the client's hardcoded keys and the configured MIFARE dictionary.",
+                },
+                "use_dictionary": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Include the configured MIFARE dictionary. False: built-in "
+                    "keys and key_list only (~10-15 s worst case), for quick triage",
                 },
             },
             "required": ["session_id"],
@@ -551,6 +565,12 @@ TOOL_DEFINITIONS = [
                 "session_id": {"type": "string", "description": "Session ID returned by connect"},
                 "credit": {"type": "boolean", "default": False, "description": "Check as credit key"},
                 "elite": {"type": "boolean", "default": False, "description": "Apply elite key diversification"},
+                "use_dictionary": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Use the configured iclass / iclass_elite dictionary. "
+                    "False: the client's stock dictionary",
+                },
             },
             "required": ["session_id"],
         },
@@ -790,6 +810,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             result = await tools.tool_autopwn(
                 manager=connection_manager,
                 session_id=arguments["session_id"],
+                use_dictionary=arguments.get("use_dictionary", True),
             )
 
         elif name == "darkside":
@@ -823,6 +844,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 manager=connection_manager,
                 session_id=arguments["session_id"],
                 key_list=arguments.get("key_list"),
+                use_dictionary=arguments.get("use_dictionary", True),
             )
 
         elif name == "desfire_info":
@@ -892,6 +914,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 session_id=arguments["session_id"],
                 credit=arguments.get("credit", False),
                 elite=arguments.get("elite", False),
+                use_dictionary=arguments.get("use_dictionary", True),
             )
 
         elif name == "iclass_loclass":

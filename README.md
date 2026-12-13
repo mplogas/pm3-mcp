@@ -80,6 +80,8 @@ Paths must be absolute, end in `.dic` (the client appends `.dic` to anything els
 
 Large dictionaries are slow on the Proxmark itself: with no matching key, a PM3 needed about 0.19 s per key on a 1K card (2506 keys: 479 s with `hf mf chk`, 453 s with `hf mf fchk`). `chk_keys`, `autopwn` and `iclass_chk` extend their timeouts by 0.25 s per dictionary key.
 
+All three tools take `use_dictionary` (default `true`). With `false` they skip the configured file without reading it: built-in keys only (plus `key_list` for `chk_keys`), about 10-15 s worst case, base timeouts, and `"dictionary": null` in the result. Use it for quick triage, and for `autopwn` on weak-PRNG cards, where darkside and nested beat thousands of dictionary attempts. Every result from these tools carries `dictionary`: the file used, or `null` for built-in keys only.
+
 ### Proxmark5 status
 
 PM5 support is experimental. The device is identified by the `[ Proxmark5 ]` banner in `hw version`. All tools run on it unchanged, and every result from a PM5 session carries `"experimental": true`. `sniff_*`, `nested` and `autopwn` additionally carry a `pm5_note`: upstream Iceman fixes for PM5 sniff sample handling (#3917) and weak-PRNG nested recovery (#3709) are in progress, so failures there may be firmware artifacts. PM5-specific features (Flipper link, BLE/WiFi module, power management) are not exposed. Tested against PM5 firmware `v4.21611-1911-g23ce7229a` (detect, info, key check, autopwn and dump match a PM3 byte for byte on a MIFARE Classic 1K). Sniff on PM5 is not bench-tested.

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pm3_mcp.connection import ConnectionManager
 from pm3_mcp.devices import ClientMismatchError, ConfigError, DeviceInfo, DeviceSelectionError
-from pm3_mcp import tools
+from pm3_mcp import parsers, tools
 
 
 # ---------------------------------------------------------------------------
@@ -1229,7 +1229,7 @@ class TestConfiguredDictionaries:
         mgr = self._mgr()
         result = await tools.tool_iclass_chk(mgr, "s", elite=True)
         assert " -f " not in mgr.run_command.call_args[0][1]
-        assert "dictionary" not in result
+        assert result["dictionary"] is None
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("output", [
@@ -1247,7 +1247,7 @@ class TestConfiguredDictionaries:
         mgr = self._mgr()
         result = await tools.tool_chk_keys(mgr, "s")
         assert mgr.run_command.call_args[0][1] == "hf mf chk --1k"
-        assert "dictionary" not in result
+        assert result["dictionary"] is None
 
     @pytest.mark.asyncio
     async def test_invalid_dictionary_config_is_an_error_not_a_silent_fallback(self, tmp_path, monkeypatch):
@@ -1317,3 +1317,53 @@ class TestDictionaryTimeouts:
         mgr = self._mgr()
         await tools.tool_chk_keys(mgr, "s")
         assert mgr.run_command.call_args.kwargs["timeout"] == 60
+
+
+class TestFastModeSkipsDictionary:
+    """use_dictionary=False: built-in keys only, short timeout, skip recorded as dictionary=None."""
+
+    @pytest.fixture
+    def configured(self, tmp_path, monkeypatch):
+        import json
+        paths = {}
+        for family in ("mifare", "iclass", "iclass_elite"):
+            dic = tmp_path / f"{family}.dic"
+            dic.write_text("".join(f"{i:016X}\n" for i in range(2000)))
+            paths[family] = str(dic)
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"dictionaries": paths}))
+        monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+        return paths
+
+    def _mgr(self):
+        mgr = _make_manager()
+        mgr.run_command.return_value = _run_ok("")
+        mgr.get_artifacts_path.return_value = Path("/tmp/eng/artifacts")
+        return mgr
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call,base_timeout,parse", [
+        (lambda m: tools.tool_chk_keys(m, "s", use_dictionary=False), 60, parsers.parse_chk_keys),
+        (lambda m: tools.tool_autopwn(m, "s", use_dictionary=False), 600, parsers.parse_autopwn),
+        (lambda m: tools.tool_iclass_chk(m, "s", use_dictionary=False), 120, parsers.parse_iclass_chk),
+        (lambda m: tools.tool_iclass_chk(m, "s", elite=True, use_dictionary=False), 120,
+         parsers.parse_iclass_chk),
+    ])
+    async def test_skips_configured_dictionary(self, configured, call, base_timeout, parse):
+        mgr = self._mgr()
+        result = await call(mgr)
+        assert " -f " not in mgr.run_command.call_args[0][1]
+        assert mgr.run_command.call_args.kwargs["timeout"] == base_timeout
+        # The client's own result, untouched apart from the skip being recorded.
+        assert result == {**parse(""), "dictionary": None}
+
+    @pytest.mark.asyncio
+    async def test_fast_mode_still_runs_when_dictionary_config_is_broken(self, tmp_path, monkeypatch):
+        import json
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"dictionaries": {"mifare": str(tmp_path / "gone.dic")}}))
+        monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+        mgr = self._mgr()
+        result = await tools.tool_chk_keys(mgr, "s", use_dictionary=False)
+        assert "error" not in result
+        mgr.run_command.assert_called_once()
