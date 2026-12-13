@@ -79,3 +79,46 @@ class TestDeviceInfo:
         d = DeviceInfo(port="/dev/ttyACM0", serial=None, model="pm3",
                        client="/usr/bin/pm3", firmware=None, error=None).to_dict()
         assert set(d) == {"port", "serial", "model", "client", "firmware", "error"}
+
+
+class TestLoadDictionaries:
+    def _dic(self, tmp_path, name="custom.dic"):
+        path = tmp_path / name
+        path.write_text("A0A1A2A3A4A5\n")
+        return str(path)
+
+    def test_no_config_means_no_dictionaries(self):
+        assert devices.load_dictionaries() == {}
+
+    def test_reads_dictionary_per_family(self, tmp_path, monkeypatch):
+        mf, ic = self._dic(tmp_path, "mf.dic"), self._dic(tmp_path, "ic.dic")
+        _write_config(tmp_path, monkeypatch, {"dictionaries": {"mifare": mf, "iclass": ic}})
+        assert devices.load_dictionaries() == {"mifare": mf, "iclass": ic}
+
+    def test_unknown_family_raises(self, tmp_path, monkeypatch):
+        _write_config(tmp_path, monkeypatch, {"dictionaries": {"desfire": self._dic(tmp_path)}})
+        with pytest.raises(ConfigError, match="desfire"):
+            devices.load_dictionaries()
+
+    def test_missing_file_raises(self, tmp_path, monkeypatch):
+        _write_config(tmp_path, monkeypatch, {"dictionaries": {"mifare": str(tmp_path / "nope.dic")}})
+        with pytest.raises(ConfigError, match="nope.dic"):
+            devices.load_dictionaries()
+
+    def test_relative_path_raises(self, tmp_path, monkeypatch):
+        # The client runs with cwd=artifacts/, so a relative path would resolve there.
+        _write_config(tmp_path, monkeypatch, {"dictionaries": {"mifare": "custom.dic"}})
+        with pytest.raises(ConfigError, match="absolute"):
+            devices.load_dictionaries()
+
+    @pytest.mark.parametrize("name", ["my keys.dic", "keys.dic;hw reset"])
+    def test_path_that_would_split_the_client_command_raises(self, tmp_path, monkeypatch, name):
+        # The path is spliced into the pm3 -c command string; whitespace splits
+        # arguments and ';' chains a second client command.
+        _write_config(tmp_path, monkeypatch, {"dictionaries": {"mifare": self._dic(tmp_path, name)}})
+        with pytest.raises(ConfigError):
+            devices.load_dictionaries()
+
+    def test_dictionaries_only_config_keeps_client_fallback(self, tmp_path, monkeypatch):
+        _write_config(tmp_path, monkeypatch, {"dictionaries": {"mifare": self._dic(tmp_path)}})
+        assert load_clients("/usr/bin/pm3") == {"default": "/usr/bin/pm3"}

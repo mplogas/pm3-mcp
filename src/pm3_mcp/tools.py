@@ -18,7 +18,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from pm3_mcp import parsers
+from pm3_mcp import devices, parsers
 from pm3_mcp.parsers import sector_to_trailer
 from pm3_mcp.connection import ConnectionManager
 from pm3_mcp.devices import ClientMismatchError, ConfigError, DeviceSelectionError
@@ -359,7 +359,10 @@ async def tool_autopwn(
     # autopwn writes hf-mf-<UID>-dump.bin/.json and -key.bin to the client's
     # default save path, which is the session's artifacts/ (HOME is pinned
     # there). -f is dictionary input, not an output path.
-    command = "hf mf autopwn"
+    try:
+        command, dictionary = _with_dictionary("hf mf autopwn", "mifare")
+    except ConfigError as exc:
+        return {"error": str(exc)}
 
     try:
         result = manager.run_command(session_id, command, timeout=600)
@@ -369,7 +372,7 @@ async def tool_autopwn(
         log.error("autopwn failed: %s", exc)
         return {"error": str(exc)}
 
-    return parsers.parse_autopwn(result.get("output", ""))
+    return _report_dictionary(parsers.parse_autopwn(result.get("output", "")), dictionary)
 
 
 async def tool_darkside(
@@ -477,6 +480,17 @@ async def tool_hardnested(
     return parsers.parse_hardnested(result.get("output", ""))
 
 
+def _with_dictionary(command: str, family: str) -> tuple[str, str | None]:
+    """Append the configured dictionary for family as -f. Raises ConfigError."""
+    dictionary = devices.load_dictionaries().get(family)
+    return (f"{command} -f {dictionary}" if dictionary else command), dictionary
+
+
+def _report_dictionary(result: dict[str, Any], dictionary: str | None) -> dict[str, Any]:
+    """Record which dictionary produced the result, for engagement provenance."""
+    return {**result, "dictionary": dictionary} if dictionary else result
+
+
 async def tool_chk_keys(
     manager: ConnectionManager,
     session_id: str,
@@ -498,6 +512,10 @@ async def tool_chk_keys(
     if key_list:
         for key in key_list:
             command += f" -k {key}"
+    try:
+        command, dictionary = _with_dictionary(command, "mifare")
+    except ConfigError as exc:
+        return {"error": str(exc)}
 
     try:
         result = manager.run_command(session_id, command, timeout=60)
@@ -507,7 +525,7 @@ async def tool_chk_keys(
         log.error("chk_keys failed: %s", exc)
         return {"error": str(exc)}
 
-    return parsers.parse_chk_keys(result.get("output", ""))
+    return _report_dictionary(parsers.parse_chk_keys(result.get("output", "")), dictionary)
 
 
 async def tool_desfire_info(
@@ -754,7 +772,7 @@ async def tool_iclass_chk(
     credit: bool = False,
     elite: bool = False,
 ) -> dict[str, Any]:
-    """Run 'hf iclass chk' to check keys from the built-in dictionary.
+    """Run 'hf iclass chk' against the stock dictionary, or the configured one.
 
     credit: check as credit key instead of debit.
     elite: apply elite key diversification.
@@ -764,6 +782,10 @@ async def tool_iclass_chk(
         command += " --credit"
     if elite:
         command += " --elite"
+    try:
+        command, dictionary = _with_dictionary(command, "iclass")
+    except ConfigError as exc:
+        return {"error": str(exc)}
 
     try:
         result = manager.run_command(session_id, command, timeout=120)
@@ -773,7 +795,7 @@ async def tool_iclass_chk(
         log.error("iclass_chk failed: %s", exc)
         return {"error": str(exc)}
 
-    return parsers.parse_iclass_chk(result.get("output", ""))
+    return _report_dictionary(parsers.parse_iclass_chk(result.get("output", "")), dictionary)
 
 
 async def tool_iclass_loclass(

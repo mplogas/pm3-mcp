@@ -1164,3 +1164,66 @@ class TestClientMismatchSurfaces:
         mgr.run_sniff.side_effect = ClientMismatchError("Capabilities structure version ... reconnect")
         result = await tools.tool_sniff_start(mgr, "s", "14a")
         assert "Capabilities" in result["error"]
+
+
+class TestConfiguredDictionaries:
+    """Configured dictionaries reach the client as -f and are reported for provenance."""
+
+    @pytest.fixture
+    def dictionaries(self, tmp_path, monkeypatch):
+        import json
+        paths = {}
+        for family in ("mifare", "iclass"):
+            dic = tmp_path / f"{family}.dic"
+            dic.write_text("A0A1A2A3A4A5\n")
+            paths[family] = str(dic)
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"dictionaries": paths}))
+        monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+        return paths
+
+    def _mgr(self):
+        mgr = _make_manager()
+        mgr.run_command.return_value = _run_ok("")
+        mgr.get_artifacts_path.return_value = Path("/tmp/eng/artifacts")
+        return mgr
+
+    @pytest.mark.asyncio
+    async def test_chk_keys_passes_mifare_dictionary(self, dictionaries):
+        mgr = self._mgr()
+        result = await tools.tool_chk_keys(mgr, "s")
+        assert f" -f {dictionaries['mifare']}" in mgr.run_command.call_args[0][1]
+        assert result["dictionary"] == dictionaries["mifare"]
+
+    @pytest.mark.asyncio
+    async def test_autopwn_passes_mifare_dictionary(self, dictionaries):
+        mgr = self._mgr()
+        result = await tools.tool_autopwn(mgr, "s")
+        assert f" -f {dictionaries['mifare']}" in mgr.run_command.call_args[0][1]
+        assert result["dictionary"] == dictionaries["mifare"]
+
+    @pytest.mark.asyncio
+    async def test_iclass_chk_passes_iclass_dictionary(self, dictionaries):
+        mgr = self._mgr()
+        result = await tools.tool_iclass_chk(mgr, "s", elite=True)
+        command = mgr.run_command.call_args[0][1]
+        assert f" -f {dictionaries['iclass']}" in command and "--elite" in command
+        assert result["dictionary"] == dictionaries["iclass"]
+
+    @pytest.mark.asyncio
+    async def test_without_config_commands_are_unchanged(self):
+        mgr = self._mgr()
+        result = await tools.tool_chk_keys(mgr, "s")
+        assert mgr.run_command.call_args[0][1] == "hf mf chk --1k"
+        assert "dictionary" not in result
+
+    @pytest.mark.asyncio
+    async def test_invalid_dictionary_config_is_an_error_not_a_silent_fallback(self, tmp_path, monkeypatch):
+        import json
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"dictionaries": {"mifare": str(tmp_path / "gone.dic")}}))
+        monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+        mgr = self._mgr()
+        result = await tools.tool_autopwn(mgr, "s")
+        assert "gone.dic" in result["error"]
+        mgr.run_command.assert_not_called()

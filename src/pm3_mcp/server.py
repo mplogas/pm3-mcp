@@ -361,7 +361,8 @@ TOOL_DEFINITIONS = [
     Tool(
         name="chk_keys",
         description=(
-            "Run 'hf mf chk' to test a list of keys against all sectors. "
+            "Run 'hf mf chk' to test the client's default keys, the configured MIFARE "
+            "dictionary (if any) and key_list against all sectors. "
             "Returns which keys authenticate to which sectors. "
             "[read-only] [Duration: slow (~10-90 s depending on key list size -- "
             "tests each key against each sector). Background-dispatch recommended.]"
@@ -536,7 +537,8 @@ TOOL_DEFINITIONS = [
     Tool(
         name="iclass_chk",
         description=(
-            "Check iCLASS keys from built-in dictionary. "
+            "Check iCLASS keys from the stock dictionary, or the configured iCLASS "
+            "dictionary instead when one is set. "
             "[read-only] [Duration: slow (~20-90 s -- tests each dictionary key). "
             "Background-dispatch recommended.]"
         ),

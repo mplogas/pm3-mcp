@@ -49,20 +49,28 @@ Add to your `.mcp.json`:
 
 Set `PIDEV_ENGAGEMENTS_DIR` to control where engagement logs are written. Defaults to `./engagements/` relative to the package root.
 
-### Client per model (optional)
+### Config file (optional)
 
-The pm3 client must be built from the same source as the device firmware; a mismatch fails with `Capabilities structure version ... (v7 != v13)`. When several Proxmarks run different firmware, map each model to its client in `~/.config/pm3-mcp/config.json` (override the path with `PM3_MCP_CONFIG`):
+`~/.config/pm3-mcp/config.json` (override the path with `PM3_MCP_CONFIG`). Both sections are optional:
 
 ```json
 {
   "clients": {
     "pm3": "/usr/local/bin/pm3",
     "pm5": "/home/user/proxmark/proxmark3-pm5fw/client/proxmark3"
+  },
+  "dictionaries": {
+    "mifare": "/usr/local/share/proxmark3/dictionaries/mfc_default_keys.dic",
+    "iclass": "/home/user/keys/iclass_keys.dic"
   }
 }
 ```
 
-Without the file, the `pm3` found on PATH is used for every device. Each attached Proxmark is probed with `hw version` through every configured client; the first that talks wins and is cached per USB serial for the process lifetime. The config is re-read on each probe; an invalid file makes `list_devices` and `connect` return an error.
+**clients:** the pm3 client must be built from the same source as the device firmware; a mismatch fails with `Capabilities structure version ... (v7 != v13)`. When several Proxmarks run different firmware, map each model to its client.
+
+Without `clients`, the `pm3` found on PATH is used for every device. Each attached Proxmark is probed with `hw version` through every configured client; the first that talks wins and is cached per USB serial for the process lifetime. The config is re-read on each probe; an invalid file makes `list_devices` and `connect` return an error.
+
+**dictionaries:** one key file per tag family, passed to the client as `-f`. `mifare` is used by `chk_keys` and `autopwn` and is added to the client's hardcoded default keys (61 in current Iceman). Without it, those tools try only the hardcoded keys, not the stock `mfc_default_keys.dic`. `iclass` is used by `iclass_chk` and replaces the stock `iclass_default_keys.dic`, so include the stock keys in it if you still want them. Paths must be absolute, readable, and free of whitespace, quotes and `;` (the path is spliced into the client command). Results from these tools report the `dictionary` used. An invalid entry makes the tool return an error instead of silently falling back to the stock keys.
 
 ### Proxmark5 status
 
@@ -139,7 +147,7 @@ The `connect` tool accepts an optional `engagement_path` parameter. When provide
 - **Output parsing fragility:** PM3 output format changes between iceman releases. Parsers may need updates on firmware upgrade.
 - **Exclusive device access:** only one client can use a Proxmark at a time.
 - **Client runs incognito:** every pm3 call passes `--incognito`, and every session command runs with `HOME` and cwd set to the session's `artifacts/` directory. The operator's `~/.proxmark3/preferences.json` (including its save paths), history and session logs are not used, so keys, dumps and traces always land in the engagement folder.
-- **No user dictionaries:** because `HOME` is redirected, files under `~/.proxmark3/` (custom `dictionaries/`, `resources/`, scripts) are not searched. Key checks use the dictionaries shipped with the client; install custom dictionaries into the client's share directory to include them.
+- **No `~/.proxmark3` lookups:** because `HOME` is redirected, files under `~/.proxmark3/` (`dictionaries/`, `resources/`, scripts) are not searched. Configure custom key files under `dictionaries` in the config file instead.
 - **Client/firmware coupling:** reflashing a device while the server runs invalidates its cached client. The next command fails with a mismatch error; reconnect to re-probe.
 - **Tag must be on the antenna:** RFID/NFC requires physical proximity (~5cm HF, ~10cm LF).
 
