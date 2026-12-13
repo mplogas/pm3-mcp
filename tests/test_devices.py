@@ -122,3 +122,40 @@ class TestLoadDictionaries:
     def test_dictionaries_only_config_keeps_client_fallback(self, tmp_path, monkeypatch):
         _write_config(tmp_path, monkeypatch, {"dictionaries": {"mifare": self._dic(tmp_path)}})
         assert load_clients("/usr/bin/pm3") == {"default": "/usr/bin/pm3"}
+
+
+class TestDictionaryConfigStrictness:
+    """Config mistakes must fail loudly; each of these used to fall back to stock keys."""
+
+    def _dic(self, tmp_path, name="custom.dic"):
+        path = tmp_path / name
+        path.write_text("A0A1A2A3A4A5\n")
+        return str(path)
+
+    def test_unknown_top_level_key_raises(self, tmp_path, monkeypatch):
+        _write_config(tmp_path, monkeypatch, {"dictionary": {"mifare": self._dic(tmp_path)}})
+        with pytest.raises(ConfigError, match="dictionary"):
+            devices.load_dictionaries()
+
+    def test_iclass_elite_family_accepted(self, tmp_path, monkeypatch):
+        elite = self._dic(tmp_path, "elite.dic")
+        _write_config(tmp_path, monkeypatch, {"dictionaries": {"iclass_elite": elite}})
+        assert devices.load_dictionaries() == {"iclass_elite": elite}
+
+    def test_non_dic_suffix_raises(self, tmp_path, monkeypatch):
+        # The client appends ".dic" to any other name and then fails to find it.
+        _write_config(tmp_path, monkeypatch, {"dictionaries": {"mifare": self._dic(tmp_path, "keys.txt")}})
+        with pytest.raises(ConfigError, match=r"\.dic"):
+            devices.load_dictionaries()
+
+    def test_path_longer_than_client_buffer_raises(self, tmp_path, monkeypatch):
+        # The client silently drops -f values that do not fit FILE_PATH_SIZE (1000).
+        long_path = "/" + "d" * 1000 + ".dic"
+        _write_config(tmp_path, monkeypatch, {"dictionaries": {"mifare": long_path}})
+        with pytest.raises(ConfigError, match="too long"):
+            devices.load_dictionaries()
+
+    def test_dictionaries_section_must_be_object(self, tmp_path, monkeypatch):
+        _write_config(tmp_path, monkeypatch, {"dictionaries": ["/x.dic"]})
+        with pytest.raises(ConfigError, match="dictionaries"):
+            devices.load_dictionaries()

@@ -25,9 +25,9 @@ to connection.py. Each tool call runs a single pm3 command (no persistent
 process). Each session carries its own pm3 client binary, selected by probing
 with `hw version`; the client must match the device firmware.
 
-devices.py holds pure helpers: client config (~/.config/pm3-mcp/config.json,
-model -> client path), /dev/serial/by-id Proxmark discovery, DeviceInfo. No
-subprocess calls.
+devices.py holds pure helpers: config (~/.config/pm3-mcp/config.json, sections
+"clients" model -> client path and "dictionaries" tag family -> .dic file),
+/dev/serial/by-id Proxmark discovery, DeviceInfo. No subprocess calls.
 
 Proxmark5 support is experimental. server.py `_annotate_pm5` adds
 `experimental: true` (and a `pm5_note` for sniff/nested/autopwn) to every PM5

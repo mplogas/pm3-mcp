@@ -70,7 +70,15 @@ Set `PIDEV_ENGAGEMENTS_DIR` to control where engagement logs are written. Defaul
 
 Without `clients`, the `pm3` found on PATH is used for every device. Each attached Proxmark is probed with `hw version` through every configured client; the first that talks wins and is cached per USB serial for the process lifetime. The config is re-read on each probe; an invalid file makes `list_devices` and `connect` return an error.
 
-**dictionaries:** one key file per tag family, passed to the client as `-f`. `mifare` is used by `chk_keys` and `autopwn` and is added to the client's hardcoded default keys (61 in current Iceman). Without it, those tools try only the hardcoded keys, not the stock `mfc_default_keys.dic`. `iclass` is used by `iclass_chk` and replaces the stock `iclass_default_keys.dic`, so include the stock keys in it if you still want them. Paths must be absolute, readable, and free of whitespace, quotes and `;` (the path is spliced into the client command). Results from these tools report the `dictionary` used. An invalid entry makes the tool return an error instead of silently falling back to the stock keys.
+**dictionaries:** one `.dic` key file per tag family, passed to the client as `-f`.
+
+- `mifare`: used by `chk_keys` and `autopwn`, added to the client's hardcoded default keys (61 in the March 2026 Iceman build, 64 in later builds such as the PM5 client). Without it, those tools try only the hardcoded keys, not the stock `mfc_default_keys.dic`.
+- `iclass`: used by `iclass_chk`, replaces the stock `iclass_default_keys.dic`. Include the stock keys in it if you still want them.
+- `iclass_elite`: used by `iclass_chk` with `elite`, replaces the stock `iclass_elite_keys.dic`. Without it, elite checks keep the stock elite dictionary.
+
+Paths must be absolute, end in `.dic` (the client appends `.dic` to anything else), stay under 1000 bytes, and contain no whitespace, quotes or `;` (the path is spliced into the client command). Unknown config sections, unknown families, and unreadable files are errors. Results report the `dictionary` used, and a run where the client loaded zero keys from it, or timed out, returns an error instead of "no keys found".
+
+Large dictionaries are slow on the Proxmark itself: with no matching key, a PM3 needed about 0.19 s per key on a 1K card (2506 keys: 479 s with `hf mf chk`, 453 s with `hf mf fchk`). `chk_keys`, `autopwn` and `iclass_chk` extend their timeouts by 0.25 s per dictionary key.
 
 ### Proxmark5 status
 

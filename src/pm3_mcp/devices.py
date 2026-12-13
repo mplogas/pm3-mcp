@@ -28,10 +28,15 @@ CONFIG_ENV = "PM3_MCP_CONFIG"
 DEFAULT_CONFIG = Path.home() / ".config" / "pm3-mcp" / "config.json"
 SERIAL_BY_ID = Path("/dev/serial/by-id")
 KNOWN_MODELS = ("pm3", "pm5")
-DICTIONARY_FAMILIES = ("mifare", "iclass")
-# The path is spliced into the pm3 -c command string: whitespace would split
-# the argument and ';' would chain a second client command.
+CONFIG_SECTIONS = ("clients", "dictionaries")
+DICTIONARY_FAMILIES = ("mifare", "iclass", "iclass_elite")
+# The path is spliced into the pm3 -c command string: whitespace splits the
+# argument, ';' chains a second client command, and a quote at the start of an
+# argument switches the parser into quote mode. All rejected.
 _UNSAFE_PATH = re.compile(r"[\s;\"']")
+# The client copies -f into a FILE_PATH_SIZE (1000) buffer and silently drops
+# values that do not fit.
+_MAX_PATH_BYTES = 999
 
 
 class ConfigError(ValueError):
@@ -78,6 +83,9 @@ def _read_config() -> dict | None:
         raise ConfigError(f"invalid pm3-mcp config {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ConfigError(f"invalid pm3-mcp config {path}: top level must be an object")
+    unknown = sorted(set(data) - set(CONFIG_SECTIONS))
+    if unknown:
+        raise ConfigError(f"unknown section(s) {unknown} in {path}; expected {CONFIG_SECTIONS}")
     return data
 
 
@@ -111,8 +119,9 @@ def load_clients(fallback: str | None) -> dict[str, str]:
 def load_dictionaries() -> dict[str, str]:
     """Return tag family -> dictionary file passed to the key tools as -f.
 
-    MIFARE dictionaries add to the client's hardcoded default keys; an iCLASS
-    dictionary replaces the client's stock iclass_default_keys.dic.
+    "mifare" adds to the client's hardcoded default keys. "iclass" replaces the
+    stock iclass_default_keys.dic and "iclass_elite" the stock
+    iclass_elite_keys.dic (used for --elite checks).
     """
     data = _read_config()
     dictionaries = _section(data, "dictionaries") if data else {}
@@ -124,11 +133,23 @@ def load_dictionaries() -> dict[str, str]:
             )
         if not isinstance(dic, str) or not Path(dic).is_absolute():
             raise ConfigError(f"dictionary for '{family}' must be an absolute path: {dic}")
+        if not dic.endswith(".dic"):
+            raise ConfigError(
+                f"dictionary for '{family}' must end in .dic (the client appends it otherwise): {dic}"
+            )
+        if len(dic.encode()) > _MAX_PATH_BYTES:
+            raise ConfigError(f"dictionary path for '{family}' is too long for the client: {dic}")
         if _UNSAFE_PATH.search(dic):
             raise ConfigError(f"dictionary path for '{family}' contains whitespace, quotes or ';': {dic}")
         if not Path(dic).is_file() or not os.access(dic, os.R_OK):
             raise ConfigError(f"dictionary for '{family}' is not a readable file: {dic}")
     return dict(dictionaries)
+
+
+def dictionary_key_count(path: str) -> int:
+    """Number of key lines in a .dic file (blank lines and # comments excluded)."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return sum(1 for line in fh if line.strip() and not line.lstrip().startswith("#"))
 
 
 def proxmark_ports() -> dict[str, str | None]:

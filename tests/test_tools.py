@@ -1173,7 +1173,7 @@ class TestConfiguredDictionaries:
     def dictionaries(self, tmp_path, monkeypatch):
         import json
         paths = {}
-        for family in ("mifare", "iclass"):
+        for family in ("mifare", "iclass", "iclass_elite"):
             dic = tmp_path / f"{family}.dic"
             dic.write_text("A0A1A2A3A4A5\n")
             paths[family] = str(dic)
@@ -1182,9 +1182,9 @@ class TestConfiguredDictionaries:
         monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
         return paths
 
-    def _mgr(self):
+    def _mgr(self, output="[+] Loaded 1 keys from dictionary file `x.dic`\n"):
         mgr = _make_manager()
-        mgr.run_command.return_value = _run_ok("")
+        mgr.run_command.return_value = _run_ok(output)
         mgr.get_artifacts_path.return_value = Path("/tmp/eng/artifacts")
         return mgr
 
@@ -1205,10 +1205,42 @@ class TestConfiguredDictionaries:
     @pytest.mark.asyncio
     async def test_iclass_chk_passes_iclass_dictionary(self, dictionaries):
         mgr = self._mgr()
+        result = await tools.tool_iclass_chk(mgr, "s")
+        assert f" -f {dictionaries['iclass']}" in mgr.run_command.call_args[0][1]
+        assert result["dictionary"] == dictionaries["iclass"]
+
+    @pytest.mark.asyncio
+    async def test_iclass_chk_elite_uses_elite_dictionary(self, dictionaries):
+        mgr = self._mgr()
         result = await tools.tool_iclass_chk(mgr, "s", elite=True)
         command = mgr.run_command.call_args[0][1]
-        assert f" -f {dictionaries['iclass']}" in command and "--elite" in command
-        assert result["dictionary"] == dictionaries["iclass"]
+        assert f" -f {dictionaries['iclass_elite']}" in command and "--elite" in command
+        assert result["dictionary"] == dictionaries["iclass_elite"]
+
+    @pytest.mark.asyncio
+    async def test_iclass_chk_elite_without_elite_dictionary_keeps_stock_elite(self, tmp_path, monkeypatch):
+        # A non-elite iclass file must not replace the client's 729-key elite dictionary.
+        import json
+        dic = tmp_path / "iclass.dic"
+        dic.write_text("0011223344556677\n")
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"dictionaries": {"iclass": str(dic)}}))
+        monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+        mgr = self._mgr()
+        result = await tools.tool_iclass_chk(mgr, "s", elite=True)
+        assert " -f " not in mgr.run_command.call_args[0][1]
+        assert "dictionary" not in result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("output", [
+        "[!] An error occurred while loading the dictionary!\n",
+        "[+] Loaded 0 keys from dictionary file `x.dic`\n",
+    ])
+    async def test_dictionary_the_client_did_not_load_is_an_error(self, dictionaries, output):
+        mgr = self._mgr(output)
+        result = await tools.tool_chk_keys(mgr, "s")
+        assert dictionaries["mifare"] in result["error"]
+        assert "keys" not in result
 
     @pytest.mark.asyncio
     async def test_without_config_commands_are_unchanged(self):
@@ -1227,3 +1259,61 @@ class TestConfiguredDictionaries:
         result = await tools.tool_autopwn(mgr, "s")
         assert "gone.dic" in result["error"]
         mgr.run_command.assert_not_called()
+
+
+class TestKeyToolTimeouts:
+    """A client timeout must not be reported as 'no keys found'."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call", [
+        lambda m: tools.tool_chk_keys(m, "s"),
+        lambda m: tools.tool_autopwn(m, "s"),
+        lambda m: tools.tool_iclass_chk(m, "s"),
+    ])
+    async def test_timeout_is_an_error(self, call):
+        mgr = _make_manager()
+        mgr.get_artifacts_path.return_value = Path("/tmp/eng/artifacts")
+        mgr.run_command.return_value = {"success": False, "output": "", "returncode": -1, "error": "timeout"}
+        result = await call(mgr)
+        assert "timed out" in result["error"]
+
+
+class TestDictionaryTimeouts:
+    """Bench, PM3 1K card, no key matching: 2506 keys took 479 s (hf mf chk) and
+    453 s (hf mf fchk), about 0.19 s per key. Timeouts must cover that."""
+
+    MEASURED_SECONDS_PER_KEY = 0.19
+
+    @pytest.fixture
+    def big_dictionary(self, tmp_path, monkeypatch):
+        import json
+        dic = tmp_path / "big.dic"
+        dic.write_text("# comment\n\n" + "".join(f"{i:012X}\n" for i in range(2000)))
+        cfg = tmp_path / "config.json"
+        cfg.write_text(json.dumps({"dictionaries": {"mifare": str(dic)}}))
+        monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+        return 2000
+
+    def _mgr(self):
+        mgr = _make_manager()
+        mgr.run_command.return_value = _run_ok("[+] Loaded 2000 keys from dictionary file `big.dic`\n")
+        mgr.get_artifacts_path.return_value = Path("/tmp/eng/artifacts")
+        return mgr
+
+    @pytest.mark.asyncio
+    async def test_chk_keys_timeout_covers_dictionary(self, big_dictionary):
+        mgr = self._mgr()
+        await tools.tool_chk_keys(mgr, "s")
+        assert mgr.run_command.call_args.kwargs["timeout"] > big_dictionary * self.MEASURED_SECONDS_PER_KEY
+
+    @pytest.mark.asyncio
+    async def test_autopwn_timeout_covers_dictionary_plus_attacks(self, big_dictionary):
+        mgr = self._mgr()
+        await tools.tool_autopwn(mgr, "s")
+        assert mgr.run_command.call_args.kwargs["timeout"] > 600 + big_dictionary * self.MEASURED_SECONDS_PER_KEY
+
+    @pytest.mark.asyncio
+    async def test_chk_keys_without_dictionary_keeps_short_timeout(self):
+        mgr = self._mgr()
+        await tools.tool_chk_keys(mgr, "s")
+        assert mgr.run_command.call_args.kwargs["timeout"] == 60

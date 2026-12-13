@@ -249,8 +249,9 @@ TOOL_DEFINITIONS = [
         name="autopwn",
         description=(
             "Run 'hf mf autopwn' to automatically recover all MIFARE Classic keys. "
-            "Chains dictionary, darkside, nested, and hardnested attacks as needed. "
-            "Returns recovered keys and dump path. "
+            "Chains dictionary, darkside, nested, and hardnested attacks as needed; the "
+            "dictionary stage uses the client's hardcoded keys plus the configured MIFARE "
+            "dictionary (if any). Returns recovered keys and dump path. "
             "[read-only] [Duration: very-slow (5-30+ min depending on card PRNG and "
             "key diversity). Background-dispatch required.]"
         ),
@@ -364,8 +365,9 @@ TOOL_DEFINITIONS = [
             "Run 'hf mf chk' to test the client's default keys, the configured MIFARE "
             "dictionary (if any) and key_list against all sectors. "
             "Returns which keys authenticate to which sectors. "
-            "[read-only] [Duration: slow (~10-90 s depending on key list size -- "
-            "tests each key against each sector). Background-dispatch recommended.]"
+            "[read-only] [Duration: slow (~10-90 s with the hardcoded keys only; with a "
+            "configured dictionary up to ~0.2 s per key when nothing matches, e.g. ~8 min "
+            "for the stock 2.5k-key file). Background-dispatch recommended.]"
         ),
         inputSchema={
             "type": "object",
@@ -377,8 +379,8 @@ TOOL_DEFINITIONS = [
                 "key_list": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "List of keys to test (12 hex chars each). "
-                    "Omit to use the built-in PM3 default dictionary.",
+                    "description": "Additional keys to test (12 hex chars each), on top "
+                    "of the client's hardcoded keys and the configured MIFARE dictionary.",
                 },
             },
             "required": ["session_id"],
@@ -538,7 +540,8 @@ TOOL_DEFINITIONS = [
         name="iclass_chk",
         description=(
             "Check iCLASS keys from the stock dictionary, or the configured iCLASS "
-            "dictionary instead when one is set. "
+            "dictionary instead when one is set (elite checks use the stock elite "
+            "dictionary, or the configured iclass_elite one). "
             "[read-only] [Duration: slow (~20-90 s -- tests each dictionary key). "
             "Background-dispatch recommended.]"
         ),

@@ -365,14 +365,14 @@ async def tool_autopwn(
         return {"error": str(exc)}
 
     try:
-        result = manager.run_command(session_id, command, timeout=600)
+        result = manager.run_command(session_id, command, timeout=_dictionary_timeout(600, dictionary))
     except KeyError:
         return {"error": f"session not found: {session_id}"}
     except Exception as exc:
         log.error("autopwn failed: %s", exc)
         return {"error": str(exc)}
 
-    return _report_dictionary(parsers.parse_autopwn(result.get("output", "")), dictionary)
+    return _key_result(result, dictionary, parsers.parse_autopwn)
 
 
 async def tool_darkside(
@@ -486,9 +486,41 @@ def _with_dictionary(command: str, family: str) -> tuple[str, str | None]:
     return (f"{command} -f {dictionary}" if dictionary else command), dictionary
 
 
-def _report_dictionary(result: dict[str, Any], dictionary: str | None) -> dict[str, Any]:
-    """Record which dictionary produced the result, for engagement provenance."""
-    return {**result, "dictionary": dictionary} if dictionary else result
+# Bench, PM3 on a 1K card with no key matching: 2506 keys took 479 s with
+# hf mf chk and 453 s with hf mf fchk (~0.19 s/key). Budget with headroom.
+_SECONDS_PER_DICTIONARY_KEY = 0.25
+
+
+def _dictionary_timeout(base: int, dictionary: str | None) -> int:
+    """Base timeout plus worst-case time to try every dictionary key."""
+    if not dictionary:
+        return base
+    return base + int(devices.dictionary_key_count(dictionary) * _SECONDS_PER_DICTIONARY_KEY)
+
+
+_DICTIONARY_LOADED = re.compile(r"Loaded\s+(\d+)\s+keys from dictionary file")
+
+
+def _key_run_error(result: dict[str, Any], dictionary: str | None) -> str | None:
+    """Reason a key-check run produced no trustworthy result, else None.
+
+    Without this, a timeout or a dictionary the client could not load parses
+    as "no keys found".
+    """
+    if result.get("error") == "timeout":
+        return "pm3 client timed out before the key check finished; no result"
+    if dictionary:
+        loaded = _DICTIONARY_LOADED.search(result.get("output", ""))
+        if loaded is None or int(loaded.group(1)) == 0:
+            return f"pm3 client loaded no keys from dictionary {dictionary}"
+    return None
+
+
+def _key_result(result: dict[str, Any], dictionary: str | None, parse) -> dict[str, Any]:
+    """Parse a key-check run, or return why it cannot be trusted. Records the dictionary used."""
+    error = _key_run_error(result, dictionary)
+    parsed = {"error": error} if error else parse(result.get("output", ""))
+    return {**parsed, "dictionary": dictionary} if dictionary else parsed
 
 
 async def tool_chk_keys(
@@ -518,14 +550,14 @@ async def tool_chk_keys(
         return {"error": str(exc)}
 
     try:
-        result = manager.run_command(session_id, command, timeout=60)
+        result = manager.run_command(session_id, command, timeout=_dictionary_timeout(60, dictionary))
     except KeyError:
         return {"error": f"session not found: {session_id}"}
     except Exception as exc:
         log.error("chk_keys failed: %s", exc)
         return {"error": str(exc)}
 
-    return _report_dictionary(parsers.parse_chk_keys(result.get("output", "")), dictionary)
+    return _key_result(result, dictionary, parsers.parse_chk_keys)
 
 
 async def tool_desfire_info(
@@ -775,7 +807,7 @@ async def tool_iclass_chk(
     """Run 'hf iclass chk' against the stock dictionary, or the configured one.
 
     credit: check as credit key instead of debit.
-    elite: apply elite key diversification.
+    elite: apply elite key diversification; uses the "iclass_elite" dictionary.
     """
     command = "hf iclass chk"
     if credit:
@@ -783,19 +815,19 @@ async def tool_iclass_chk(
     if elite:
         command += " --elite"
     try:
-        command, dictionary = _with_dictionary(command, "iclass")
+        command, dictionary = _with_dictionary(command, "iclass_elite" if elite else "iclass")
     except ConfigError as exc:
         return {"error": str(exc)}
 
     try:
-        result = manager.run_command(session_id, command, timeout=120)
+        result = manager.run_command(session_id, command, timeout=_dictionary_timeout(120, dictionary))
     except KeyError:
         return {"error": f"session not found: {session_id}"}
     except Exception as exc:
         log.error("iclass_chk failed: %s", exc)
         return {"error": str(exc)}
 
-    return _report_dictionary(parsers.parse_iclass_chk(result.get("output", "")), dictionary)
+    return _key_result(result, dictionary, parsers.parse_iclass_chk)
 
 
 async def tool_iclass_loclass(
