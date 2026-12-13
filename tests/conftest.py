@@ -4,6 +4,8 @@ Output strings are captured from a real Proxmark3 (iceman fw) device.
 They are the ground truth for parser tests.
 """
 
+from pathlib import Path
+
 import pytest
 
 
@@ -652,3 +654,11 @@ def hw_status_no_trace_output():
 [#] Tracing
 [#]   tracing ................ 0
 [#]   traceLen ............... 0"""
+
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+def load_fixture(name: str) -> str:
+    """Return a captured pm3 client output from tests/fixtures/."""
+    return (FIXTURES_DIR / name).read_text()

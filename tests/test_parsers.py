@@ -24,7 +24,10 @@ from pm3_mcp.parsers import (
     parse_desfire_files,
     parse_trace_list,
     parse_hw_trace_status,
+    parse_hw_version,
+    parse_comm_error,
 )
+from conftest import load_fixture
 
 
 # ---------------------------------------------------------------------------
@@ -652,3 +655,49 @@ class TestParseHwTraceStatus:
     def test_no_trace(self, hw_status_no_trace_output):
         result = parse_hw_trace_status(hw_status_no_trace_output)
         assert result["trace_len"] == 0
+
+
+class TestParseHwVersion:
+    def test_pm5_banner(self):
+        r = parse_hw_version(load_fixture("pm5_hw_version.txt"))
+        assert r["model"] == "pm5"
+        assert r["uc"] == "AT32F437"
+        assert r["os"].startswith("Iceman/master/v4.21611-1911-g23ce7229a")
+        assert r["bootrom"].startswith("Iceman/master/v4.21611-878-gc966a5475")
+        assert r["client"].startswith("Iceman/HEAD/v4.23346-176-g23ce7229a")
+
+    def test_pm3_banner(self):
+        r = parse_hw_version(load_fixture("pm3_hw_version.txt"))
+        assert r["model"] == "pm3"
+        assert r["uc"] == "AT91SAM7S512 Rev A"
+        assert r["os"].startswith("Iceman/master/v4.21128-256-g8ce5366b9")
+
+    def test_mismatch_has_no_model(self):
+        r = parse_hw_version(load_fixture("mismatch_old_client_on_pm5.txt"))
+        assert r["model"] is None
+        assert r["os"] is None
+
+
+class TestParseCommError:
+    def test_capabilities_line_extracted(self):
+        msg = parse_comm_error(load_fixture("mismatch_new_client_on_pm3.txt"))
+        assert msg == (
+            "Capabilities structure version sent by Proxmark3 is not the one "
+            "expected by this client! (v7 != v13)"
+        )
+
+    def test_clean_output_returns_none(self):
+        assert parse_comm_error(load_fixture("pm5_hw_version.txt")) is None
+
+
+class TestParseHwStatusPower:
+    def test_pm5_power_section(self):
+        r = parse_hw_status(load_fixture("pm5_hw_status.txt"))
+        assert r["power"] == {
+            "power_save_idle": "enabled",
+            "core_clock": "288 MHz active, 48 MHz idle ( PLL off, LDO 1.1 V )",
+        }
+        assert r["fpga_image"] == "All-In-One"
+
+    def test_pm3_has_no_power_section(self, hw_status_output):
+        assert parse_hw_status(hw_status_output)["power"] is None

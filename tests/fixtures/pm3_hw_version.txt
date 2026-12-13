@@ -1,0 +1,45 @@
+[=] Session log /home/user/.proxmark3/logs/log_20261213200114.txt
+[+] loaded `/home/user/.proxmark3/preferences.json`
+[+] execute command from commandline: hw version
+
+[+] Using UART port /dev/ttyACM1
+[+] Communicating with PM3 over USB-CDC
+[usb|script] pm3 --> hw version
+
+ [ Proxmark3 ]
+
+ [ Client ]
+  Iceman/master/v4.21128-256-g8ce5366b9-suspect 2026-05-20 21:10:41 1967186b6
+  Compiler.................. GCC 14.2.0
+  Platform.................. Linux / aarch64
+  Readline support.......... present
+  QT GUI support............ present
+  Native BT support......... present
+  Python script support..... present ( 3.13.5 )
+  Python SWIG support....... present
+  Lua script support........ present ( 5.4.7 )
+  Lua SWIG support.......... present
+
+ [ Model ]
+  External flash............ present
+  Smartcard reader.......... absent
+  FPC USART for BT add-on... absent
+
+ [ ARM ]
+  Bootrom.... Iceman/master/v4.21128-256-g8ce5366b9-suspect 2026-03-25 21:45:59 1967186b6
+  OS......... Iceman/master/v4.21128-256-g8ce5366b9-suspect 2026-03-25 21:46:14 1967186b6
+  Compiler... GCC 12.2.1 20221205
+
+ [ FPGA ] 
+ fpga_pm3_hf.ncd image 2s30vq100 25-03-2026 21:40:34
+ fpga_pm3_lf.ncd image 2s30vq100 25-03-2026 21:40:34
+ fpga_pm3_felica.ncd image 2s30vq100 25-03-2026 21:40:34
+ fpga_pm3_hf_15.ncd image 2s30vq100 25-03-2026 21:40:34
+
+ [ Hardware ]
+  --= uC: AT91SAM7S512 Rev A
+  --= Embedded Processor: ARM7TDMI
+  --= Internal SRAM size: 64K bytes
+  --= Architecture identifier: AT91SAM7Sxx Series
+  --= Embedded flash memory 512K bytes ( 82% used )
+
