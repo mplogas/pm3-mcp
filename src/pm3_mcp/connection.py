@@ -22,6 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from pm3_mcp import devices, parsers
+from pm3_mcp.devices import DeviceInfo
 from pm3_mcp.parsers import strip_ansi
 
 log = logging.getLogger(__name__)
@@ -43,33 +45,21 @@ def _find_pm3() -> str | None:
     return None
 
 
-def _detect_port() -> str | None:
-    """Scan /dev/ttyACM* and return the first port where pm3 responds."""
-    pm3_bin = _find_pm3()
-    if pm3_bin is None:
-        return None
-    ports = sorted(glob.glob("/dev/ttyACM*"))
-    for port in ports:
-        result = _run_raw(port, "hw status", timeout=10)
-        if result["success"]:
-            log.info("Detected PM3 on %s", port)
-            return port
-    return None
-
-
-def _run_raw(port: str, command: str, timeout: int = 30, cwd: Path | str | None = None) -> dict[str, Any]:
-    """Run a single pm3 command via subprocess. Returns result dict.
+def _run_raw(
+    client: str,
+    port: str,
+    command: str,
+    timeout: int = 30,
+    cwd: Path | str | None = None,
+) -> dict[str, Any]:
+    """Run a single pm3 command with the given client binary. Returns result dict.
 
     cwd controls the working directory the pm3 binary inherits. pm3
     writes output files (dump.bin, dump.json, keyfile, trace) relative
     to its cwd unless an absolute -f path is supplied. Pass the
     artifacts/ directory here when running a file-producing command.
     """
-    pm3_bin = _find_pm3()
-    if pm3_bin is None:
-        return {"success": False, "output": "", "returncode": -1, "error": "pm3 not found"}
-
-    cmd = [pm3_bin, "-p", port, "-c", command]
+    cmd = [client, "-p", port, "-c", command]
     try:
         proc = subprocess.run(
             cmd,
@@ -100,6 +90,58 @@ class ConnectionManager:
     def __init__(self, engagements_dir: Path) -> None:
         self._engagements_dir = engagements_dir
         self._sessions: dict[str, dict[str, Any]] = {}
+        # USB serial -> (client, model, firmware). Keyed by serial, not port,
+        # so a replug that renumbers ttyACM ports keeps the right client.
+        self._client_cache: dict[str, tuple[str, str | None, dict]] = {}
+
+    def probe(self, port: str, serial: str | None) -> DeviceInfo:
+        """Identify the Proxmark on port by trying each configured client.
+
+        A cached client for this serial is tried first. If it no longer
+        talks (device reflashed), the entry is dropped and all clients are
+        tried. Raises devices.ConfigError on an invalid config file.
+        """
+        clients = list(dict.fromkeys(devices.load_clients(_find_pm3()).values()))
+        cached = self._client_cache.get(serial) if serial else None
+        if cached is not None:
+            info = self._try_client(cached[0], port, serial)
+            if info.error is None:
+                return info
+            self.forget(serial)
+        if not clients:
+            return DeviceInfo(port, serial, None, None, None, "pm3 client not found")
+        info = None
+        for client in clients:
+            info = self._try_client(client, port, serial)
+            if info.error is None:
+                if serial:
+                    self._client_cache[serial] = (client, info.model, info.firmware)
+                return info
+        return info
+
+    @staticmethod
+    def _try_client(client: str, port: str, serial: str | None) -> DeviceInfo:
+        result = _run_raw(client, port, "hw version", timeout=10)
+        output = result.get("output", "")
+        if result["success"]:
+            version = parsers.parse_hw_version(output)
+            firmware = {k: version[k] for k in ("uc", "bootrom", "os")}
+            return DeviceInfo(port, serial, version["model"], client, firmware, None)
+        reason = (
+            parsers.parse_comm_error(output)
+            or result.get("error")
+            or f"{client} exited with {result['returncode']}"
+        )
+        return DeviceInfo(port, serial, None, None, None, reason)
+
+    def list_devices(self) -> list[DeviceInfo]:
+        """Probe every attached Proxmark. Raises devices.ConfigError."""
+        return [self.probe(port, serial) for port, serial in devices.proxmark_ports().items()]
+
+    def forget(self, serial: str | None) -> None:
+        """Drop the cached client for serial. No-op for None."""
+        if serial:
+            self._client_cache.pop(serial, None)
 
     def connect(
         self,
@@ -117,15 +159,15 @@ class ConnectionManager:
             return None
 
         if port is None:
-            port = _detect_port()
-            if port is None:
-                log.error("No PM3 device detected on any ttyACM port")
+            found = [d for d in self.list_devices() if d.error is None]
+            if not found:
+                log.error("No PM3 device detected")
                 return None
+            port = found[0].port
 
-        # Validate PM3 is responding on the given port
-        result = _run_raw(port, "hw status", timeout=10)
-        if not result["success"]:
-            log.error("PM3 not responding on %s", port)
+        info = self.probe(port, devices.serial_for_port(port))
+        if info.error is not None:
+            log.error("PM3 not responding on %s: %s", port, info.error)
             return None
 
         sanitized = _sanitize_name(engagement_name)
@@ -200,7 +242,7 @@ class ConnectionManager:
         """
         session = self._sessions[session_id]
         port = session["port"]
-        result = _run_raw(port, command, timeout=timeout, cwd=cwd)
+        result = _run_raw(_find_pm3(), port, command, timeout=timeout, cwd=cwd)
         self._log_command(session_id, command, result)
         return result
 
@@ -236,7 +278,7 @@ class ConnectionManager:
 
         # Flush stale trace data before starting the sniff
         stale_path = str(artifacts / "trace-stale.pm3")
-        _run_raw(port, f"trace save -f {stale_path}", timeout=10)
+        _run_raw(pm3_bin, port, f"trace save -f {stale_path}", timeout=10)
 
         cmd = [pm3_bin, "-p", port, "-c", command]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

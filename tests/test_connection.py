@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from pm3_mcp.connection import ConnectionManager, _detect_port, _find_pm3, _run_raw, _sanitize_name
+from pm3_mcp.connection import ConnectionManager, _find_pm3, _sanitize_name
 
 
 # ---------------------------------------------------------------------------
@@ -204,40 +204,6 @@ class TestRunCommand:
 
 
 # ---------------------------------------------------------------------------
-# TestPortDetection
-# ---------------------------------------------------------------------------
-
-class TestPortDetection:
-    """Auto-detection of PM3 port."""
-
-    @patch("pm3_mcp.connection.subprocess.run")
-    @patch("pm3_mcp.connection.glob.glob", return_value=["/dev/ttyACM0", "/dev/ttyACM1", "/dev/ttyACM2"])
-    @patch("pm3_mcp.connection.shutil.which", return_value="/usr/bin/pm3")
-    def test_detect_finds_pm3_on_acm2(self, _which, _glob, mock_run):
-        """ACM0 and ACM1 fail, ACM2 succeeds."""
-        mock_run.side_effect = [
-            _hw_status_failure(),
-            _hw_status_failure(),
-            _hw_status_success(),
-        ]
-        port = _detect_port()
-        assert port == "/dev/ttyACM2"
-
-    @patch("pm3_mcp.connection.subprocess.run", return_value=_hw_status_failure())
-    @patch("pm3_mcp.connection.glob.glob", return_value=["/dev/ttyACM0", "/dev/ttyACM1"])
-    @patch("pm3_mcp.connection.shutil.which", return_value="/usr/bin/pm3")
-    def test_detect_no_pm3_returns_none(self, _which, _glob, _run):
-        port = _detect_port()
-        assert port is None
-
-    @patch("pm3_mcp.connection.Path.is_file", return_value=False)
-    @patch("pm3_mcp.connection.shutil.which", return_value=None)
-    def test_detect_no_binary_returns_none(self, _which, _is_file):
-        port = _detect_port()
-        assert port is None
-
-
-# ---------------------------------------------------------------------------
 # Standalone helpers
 # ---------------------------------------------------------------------------
 
@@ -370,5 +336,99 @@ class TestRunSniff:
         # Verify trace save was called before Popen
         assert mock_raw.call_count >= 1
         first_call_args = mock_raw.call_args_list[0]
-        assert "trace save" in first_call_args[0][1]
+        assert "trace save" in first_call_args[0][2]
         assert mock_popen.called
+
+
+# ---------------------------------------------------------------------------
+# TestProbe: per-client probing and the serial-keyed client cache
+# ---------------------------------------------------------------------------
+
+from conftest import load_fixture  # noqa: E402
+
+
+@pytest.fixture
+def two_clients(tmp_path, monkeypatch):
+    """Config with a pm3 client (A) and a pm5 client (B), both executable."""
+    paths = {}
+    for model in ("pm3", "pm5"):
+        exe = tmp_path / f"client-{model}"
+        exe.write_text("#!/bin/sh\n")
+        exe.chmod(0o755)
+        paths[model] = str(exe)
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"clients": paths}))
+    monkeypatch.setenv("PM3_MCP_CONFIG", str(cfg))
+    return paths
+
+
+def _bench(responses):
+    """subprocess.run side effect: (client, port) -> CompletedProcess."""
+    def run(cmd, **_kwargs):
+        return responses[(cmd[0], cmd[2])]
+    return run
+
+
+def _ok(fixture):
+    return _make_completed_process(stdout=load_fixture(fixture))
+
+
+def _mismatch(fixture):
+    return _make_completed_process(stdout=load_fixture(fixture), returncode=1)
+
+
+class TestProbe:
+    def test_probe_picks_client_that_talks(self, two_clients, engagements_dir):
+        a, b = two_clients["pm3"], two_clients["pm5"]
+        responses = {
+            (a, "/dev/ttyACM0"): _mismatch("mismatch_old_client_on_pm5.txt"),
+            (b, "/dev/ttyACM0"): _ok("pm5_hw_version.txt"),
+        }
+        with patch("pm3_mcp.connection.subprocess.run", side_effect=_bench(responses)):
+            info = ConnectionManager(engagements_dir).probe("/dev/ttyACM0", "SER5")
+        assert (info.model, info.client, info.error) == ("pm5", b, None)
+        assert info.firmware["os"].startswith("Iceman/master/v4.21611-1911-g23ce7229a")
+
+    def test_probe_no_client_reports_capabilities_reason(self, two_clients, engagements_dir):
+        a, b = two_clients["pm3"], two_clients["pm5"]
+        responses = {
+            (a, "/dev/ttyACM1"): _mismatch("mismatch_new_client_on_pm3.txt"),
+            (b, "/dev/ttyACM1"): _mismatch("mismatch_new_client_on_pm3.txt"),
+        }
+        with patch("pm3_mcp.connection.subprocess.run", side_effect=_bench(responses)):
+            info = ConnectionManager(engagements_dir).probe("/dev/ttyACM1", "SER3")
+        assert info.model is None
+        assert "Capabilities structure version" in info.error
+
+    def test_cache_keyed_by_serial_survives_port_change(self, two_clients, engagements_dir):
+        a, b = two_clients["pm3"], two_clients["pm5"]
+        responses = {
+            (a, "/dev/ttyACM0"): _mismatch("mismatch_old_client_on_pm5.txt"),
+            (b, "/dev/ttyACM0"): _ok("pm5_hw_version.txt"),
+            (b, "/dev/ttyACM3"): _ok("pm5_hw_version.txt"),
+        }
+        mgr = ConnectionManager(engagements_dir)
+        with patch("pm3_mcp.connection.subprocess.run", side_effect=_bench(responses)) as run:
+            mgr.probe("/dev/ttyACM0", "SER5")
+            run.reset_mock()
+            info = mgr.probe("/dev/ttyACM3", "SER5")
+        assert run.call_count == 1
+        assert run.call_args[0][0][:3] == [b, "-p", "/dev/ttyACM3"]
+        assert info.model == "pm5"
+
+    def test_list_devices_returns_one_entry_per_proxmark_port(self, two_clients, engagements_dir):
+        a, b = two_clients["pm3"], two_clients["pm5"]
+        responses = {
+            (a, "/dev/ttyACM0"): _mismatch("mismatch_old_client_on_pm5.txt"),
+            (b, "/dev/ttyACM0"): _ok("pm5_hw_version.txt"),
+            (a, "/dev/ttyACM1"): _ok("pm3_hw_version.txt"),
+            (b, "/dev/ttyACM1"): _mismatch("mismatch_new_client_on_pm3.txt"),
+        }
+        ports = {"/dev/ttyACM0": "SER5", "/dev/ttyACM1": "SER3"}
+        with patch("pm3_mcp.devices.proxmark_ports", return_value=ports), \
+             patch("pm3_mcp.connection.subprocess.run", side_effect=_bench(responses)):
+            found = ConnectionManager(engagements_dir).list_devices()
+        assert [(d.port, d.serial, d.model) for d in found] == [
+            ("/dev/ttyACM0", "SER5", "pm5"),
+            ("/dev/ttyACM1", "SER3", "pm3"),
+        ]
