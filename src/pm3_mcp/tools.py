@@ -324,19 +324,16 @@ async def tool_dump_tag(
     dump_path = str(artifacts_path)
     base_command = _DUMP_COMMANDS[tag_type]
 
-    # iceman pm3 reads ~/.proxmark3/preferences.json at startup and uses
-    # file.default.savepath / .dumppath (default $HOME) for output, IGNORING
-    # the process cwd. Pass -f <absolute-path-prefix> to force output into
-    # the engagement sandbox. Filename convention is <tag_type>-dump.{bin,json}
-    # so we don't need to know the UID at this layer.
+    # The client runs --incognito with HOME pinned to artifacts/ (see
+    # connection._client_env), so its default save path is already the
+    # engagement. The explicit -f prefix keeps a stable filename,
+    # <tag_type>-dump.{bin,json}, without knowing the UID at this layer.
     output_prefix = artifacts_path / f"{tag_type}-dump"
     command = f"{base_command} -f {output_prefix}"
     if key_file is not None:
         command = f"{command} -k {key_file}"
 
     try:
-        # cwd is kept as defence-in-depth for the rare iceman build that
-        # honors process cwd over the prefs file.
         result = manager.run_command(session_id, command, timeout=120, cwd=artifacts_path)
     except KeyError:
         return {"error": f"session not found: {session_id}"}
@@ -359,8 +356,9 @@ async def tool_autopwn(
     if artifacts_path is None:
         return {"error": f"session not found: {session_id}"}
 
-    # autopwn generates hf-mf-<UID>-dump.bin/.json/-key.bin in the cwd.
-    # -f is for dictionary input, not output path.
+    # autopwn writes hf-mf-<UID>-dump.bin/.json and -key.bin to the client's
+    # default save path, which is the session's artifacts/ (HOME is pinned
+    # there). -f is dictionary input, not an output path.
     command = "hf mf autopwn"
 
     try:

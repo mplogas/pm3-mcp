@@ -138,7 +138,8 @@ The `connect` tool accepts an optional `engagement_path` parameter. When provide
 - **~1s overhead per command:** each call connects/disconnects at USB level. Acceptable for identification workflows.
 - **Output parsing fragility:** PM3 output format changes between iceman releases. Parsers may need updates on firmware upgrade.
 - **Exclusive device access:** only one client can use a Proxmark at a time.
-- **Client runs incognito:** every pm3 call passes `--incognito` with `HOME` set to the session's `artifacts/` directory. The operator's `~/.proxmark3/preferences.json` (including its save paths), history and session logs are not used, so keys, dumps and traces always land in the engagement folder.
+- **Client runs incognito:** every pm3 call passes `--incognito`, and every session command runs with `HOME` and cwd set to the session's `artifacts/` directory. The operator's `~/.proxmark3/preferences.json` (including its save paths), history and session logs are not used, so keys, dumps and traces always land in the engagement folder.
+- **No user dictionaries:** because `HOME` is redirected, files under `~/.proxmark3/` (custom `dictionaries/`, `resources/`, scripts) are not searched. Key checks use the dictionaries shipped with the client; install custom dictionaries into the client's share directory to include them.
 - **Client/firmware coupling:** reflashing a device while the server runs invalidates its cached client. The next command fails with a mismatch error; reconnect to re-probe.
 - **Tag must be on the antenna:** RFID/NFC requires physical proximity (~5cm HF, ~10cm LF).
 

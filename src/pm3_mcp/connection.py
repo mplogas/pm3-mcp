@@ -70,10 +70,10 @@ def _run_raw(
 ) -> dict[str, Any]:
     """Run a single pm3 command with the given client binary. Returns result dict.
 
-    cwd controls the working directory the pm3 binary inherits. pm3
-    writes output files (dump.bin, dump.json, keyfile, trace) relative
-    to its cwd unless an absolute -f path is supplied. Pass the
-    artifacts/ directory here when running a file-producing command.
+    cwd sets both the working directory and HOME. Under --incognito the
+    client saves files without an explicit path (keys, dumps, traces) to
+    $HOME, so pass the session's artifacts/ directory for any command that
+    may write files. Without cwd the inherited HOME is kept.
     """
     cmd = _client_argv(client, port, command)
     try:
